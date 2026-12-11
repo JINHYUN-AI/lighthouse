@@ -1493,8 +1493,28 @@
   // ====================================================
   // [분수대] 애니메이션 업데이트 - 0.15초마다 1→2→3→1 루프 (야간 맵일 때는 작동 중단)
   // ====================================================
+  // 세로로 긴 그림이면 겨울 트리로 본다. 시트(AIbot B3)를 분수 폴더(정사각형)로 되돌리면 예전 분수대 동작으로 돌아간다.
+  function isFountainTree(img) {
+    return !!img && img.naturalHeight > img.naturalWidth * 1.2;
+  }
+
+  // 분수대(트리)를 그리는 위치와 크기. 트리는 밑받침이 맵의 분수를 덮도록 크게, 왼쪽 위로 옮겨 그린다.
+  function getFountainBox(img) {
+    const ft = state.fountain;
+    const tree = isFountainTree(img);
+    const w = tree ? 350 : 275;
+    const h = img ? (img.naturalHeight / img.naturalWidth) * w : w;
+    return { tree: tree, x: tree ? ft.x - 41 : ft.x, y: tree ? ft.y - 185 : ft.y, w: w, h: h };
+  }
+
+  // 분수는 야간 맵에서 숨기고, 트리는 밤에도 켠다.
+  function isFountainHidden() {
+    const ft = state.fountain;
+    return state.isNightMap && !(ft && isFountainTree(ft.frames[ft.frameIdx]));
+  }
+
   function updateFountain(dt) {
-    if (state.isNightMap) return; // 야간 맵일 때는 프레임 업데이트 중단
+    if (isFountainHidden()) return;
     const ft = state.fountain;
     if (!ft.active || ft.frames.length === 0) return;
     ft.animTimer += dt;
@@ -1508,49 +1528,44 @@
   // [분수대] 레이어 렌더링 - 원본 비율 유지 + Z-index 원근감 처리 (야간 맵일 때는 완전 미표시)
   // ====================================================
   function drawFountain(filterBehind = null) {
-    if (state.isNightMap) return; // 야간 맵(I2 체크박스 또는 18시~06시)일 때는 프레임 완전 비표시
+    if (isFountainHidden()) return; // 야간 맵에서 분수는 비표시(트리는 표시)
     const ft = state.fountain;
     if (!ft.active) return;
 
     const img = ft.frames[ft.frameIdx];
     if (!img || !img.complete || img.naturalWidth === 0) return;
 
+    const box = getFountainBox(img);
+
     // 건물 벽 뒤/앞 레이어 필터링 (AI봇과 동일 방식)
     if (filterBehind !== null && state.currentMapImg) {
       const mapW = state.currentMapImg.width;
-      const px = Math.floor(ft.x + img.naturalWidth / 2);
-      const py = Math.floor(ft.y + img.naturalHeight);
+      // 트리 원본은 커서 원본 크기로 재면 맵 밖이 되므로 화면에 그리는 밑동 위치를 쓴다
+      const px = Math.floor(box.tree ? box.x + box.w / 2 : ft.x + img.naturalWidth / 2);
+      const py = Math.floor(box.tree ? box.y + box.h * 0.82 : ft.y + img.naturalHeight);
       const isBehind = (state.foregroundMask && state.foregroundMask[py * mapW + px] === 1);
       if (isBehind !== filterBehind) return;
     }
 
-    // 기존 맵 분수보다 아주 약간 크게 - 너비 200px 기준 원본 비율 유지 렌더링
-    const displayW = 275;
-    const displayH = (img.naturalHeight / img.naturalWidth) * displayW;
-    ctx.drawImage(img, ft.x, ft.y, displayW, displayH);
+    ctx.drawImage(img, box.x, box.y, box.w, box.h);
   }
 
   // ====================================================
   // [분수대] Y-sorting 원근감 정렬용 스킵 판단 헬퍼
   // ====================================================
   function shouldSkipForFountain(x, y, fountainSort) {
-    if (state.isNightMap || fountainSort === null || !state.fountain || !state.fountain.active) return false;
+    if (isFountainHidden() || fountainSort === null || !state.fountain || !state.fountain.active) return false;
 
     const ft = state.fountain;
-    const img = ft.frames[ft.frameIdx];
-    const h = img ? img.naturalHeight : 275;
-    const w = img ? img.naturalWidth : 275;
-    // drawFountain과 동일한 크기(275px) 적용
-    const displayW = 275;
-    const displayH = (h / w) * displayW;
+    const box = getFountainBox(ft.frames[ft.frameIdx]);
 
-    // Y-sorting의 기준선을 최하단이 아닌 실제 분수대 접지 부분(높이의 약 78% 지점)으로 설정하여 자연스러운 원근감 유도
-    const fountainBottomY = ft.y + displayH * 0.78;
+    // Y-sorting의 기준선을 최하단이 아닌 실제 접지 부분(분수 78%, 트리 82% 지점)으로 설정하여 자연스러운 원근감 유도
+    const fountainBottomY = box.y + box.h * (box.tree ? 0.82 : 0.78);
     const bottomY = y + 90; // 발밑 Y
 
     // 분수대 가로 영역 오버랩 체크
     const buffer = 10;
-    const overlapX = (x + 32 >= ft.x - buffer && x + 32 <= ft.x + displayW + buffer);
+    const overlapX = (x + 32 >= box.x - buffer && x + 32 <= box.x + box.w + buffer);
 
     if (overlapX) {
       const isBehind = (bottomY <= fountainBottomY);
