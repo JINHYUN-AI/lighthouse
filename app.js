@@ -1236,6 +1236,8 @@
     const pColor = loadMapImg(cfg.colorMapId);
     const pObj = loadMapImg(cfg.objectMapId);
     const pAi = loadMapImg(cfg.aiPathMapId);
+    // 분수대(겨울 트리)는 지도와 함께 보여야 하므로 지도와 동시에 받기 시작한다
+    const pFountain = loadFountainImages();
 
     loadVisual().then(img => {
       if (!img) return;
@@ -1251,12 +1253,14 @@
         pAi.then(aImg => { if (aImg) analyzeAIPathMap(aImg, img.width, img.height); })
       ]);
     }).then(() => {
+      // 트리까지 준비된 뒤 화면을 연다. 늦거나 실패해도 8초 뒤에는 입장시킨다
+      return Promise.race([pFountain, new Promise(r => setTimeout(r, 8000))]);
+    }).then(() => {
       state.mapLoaded = true;
       state.avatar.spawnTimer = 2.0;
       setTimeout(hideWorldLoading, 200);
       // [속도] 장식(AI봇·분수대·시네마 프레임 24장)은 입장 완료 후 내려받아 준비되는 대로 표시
       loadAIBotAvatar();
-      loadFountainImages();
       loadCinemaImages();
       // [v24.0] 입장 직후 3회 연속 강제 전송 — 다른 접속자에게 내 존재를 확실히 알림
       syncMyPosition(true);
@@ -1455,6 +1459,8 @@
       if (!folderId) { res(); return; }
 
       const ft = state.fountain;
+      // 같은 폴더를 이미 받았으면(층 이동·재입장) 다시 받지 않는다
+      if (ft.loadedFolder === folderId && ft.frames.some(f => f)) { res(); return; }
       ft.frames = [];
       const promises = [];
 
@@ -1483,6 +1489,7 @@
         // 프레임이 1개 이상 성공적으로 로드된 경우에만 활성화
         if (ft.frames.some(f => f)) {
           ft.active = true;
+          ft.loadedFolder = folderId;
           console.log('[분수대] 이미지 로딩 완료:', ft.frames.filter(f => f).length, '/ 4 프레임');
         }
         res();
