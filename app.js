@@ -1118,6 +1118,7 @@
           state.fountainConfig = metaData.fountainConfig || null; // [분수대] 폴더 ID
           state.cinemaConfig = metaData.cinemaConfig || null; // [시네마] 극장 조명 폴더 ID
           state.villagerCount = metaData.villagerCount; // [마을 주민] MapConfig 탭 J2 인원 수
+          state.weatherFx = metaData.weatherFx; // [하늘 연출] MapConfig 탭 K2 날씨 설정
           // [속도] 메타버스 BGM(약 9MB)/발자국 음원은 입장 완료 후 내려받음 (맵 로딩 대역폭 확보)
           try {
             const bgmFileId = metaData.bgmConfigs && metaData.bgmConfigs.metaverseId;
@@ -4112,6 +4113,146 @@
     }
   }
 
+  /* ════════════════════════════════════════════════════════════
+     [하늘 연출] 1층 야외 지도: 실제 날씨(눈·비) + 밤 불빛 + 등대 빛
+     - 날씨: Open-Meteo 현재 날씨(15분 갱신). MapConfig 탭 K2(자동/눈/함박눈/비/끄기)가 우선
+     - 눈·비는 등대의집 건물 안에는 그리지 않는다. 불빛·등대 빛은 밤 지도에서만
+     - 방문자 기기에서만 그린다(서버 통신은 날씨 조회뿐)
+  ════════════════════════════════════════════════════════════ */
+  const SKYFX = (function () {
+    const HOUSE = [[1278, 329], [1606, 329], [1606, 184], [1752, 184], [1752, 84], [2295, 84], [2295, 138], [2540, 138], [2975, 673], [2975, 915], [1278, 915]];
+    const LIGHTHOUSE = [428, 150];
+    // 밤 지도 그림 속 가로등 [x, y]
+    const LAMPS = [[258, 192], [554, 128], [768, 168], [902, 300], [276, 360], [60, 416], [866, 550], [126, 800], [696, 810], [2978, 396], [2962, 620], [3052, 794], [3374, 732], [3410, 896], [2438, 900], [2732, 904], [3090, 894], [490, 1020], [866, 1024], [1444, 1026], [766, 1160], [1416, 1160], [2376, 1204], [3414, 1236], [62, 1388], [346, 1430], [658, 1436], [618, 1518], [1032, 1404], [1214, 1408], [1344, 1534], [2254, 1344], [2472, 1524], [3266, 1410], [2620, 1740], [2806, 1676], [1404, 1960], [1604, 1950], [2166, 2018], [3112, 1814], [3506, 2026], [236, 2236], [772, 2304]];
+    // 노점·출입문의 넓은 온기 [x, y, 반지름]
+    const WARM = [[2140, 1650, 150], [2300, 1740, 150], [2496, 1830, 130], [1620, 1640, 120], [1126, 1440, 130], [1616, 1440, 140], [2980, 1380, 140]];
+    const SNOW_CODES = [71, 73, 75, 77, 85, 86], HEAVY_SNOW = [73, 75, 86];
+    const HEAVY_RAIN = [63, 65, 67, 81, 82, 95, 96, 99];
+
+    let code = null, fetchedAt = 0, last = 0, prevCam = null, drops = [], dropsKind = '', glow = null;
+
+    const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
+
+    function refresh() {
+      if (Date.now() - fetchedAt < 15 * 60 * 1000) return;
+      fetchedAt = Date.now();
+      fetch('https://api.open-meteo.com/v1/forecast?latitude=36.9176&longitude=127.2078&current=weather_code&timezone=Asia%2FSeoul')
+        .then(r => r.json())
+        .then(d => { code = d.current.weather_code; })
+        .catch(() => { code = null; }); // 날씨를 못 받으면 눈·비 없음
+    }
+
+    // 지금 내릴 것: { snow | rain, heavy } 또는 null
+    function kind() {
+      const set = String(state.weatherFx || '').trim();
+      if (set === '끄기') return null;
+      if (set === '눈') return { type: 'snow', heavy: false };
+      if (set === '함박눈') return { type: 'snow', heavy: true };
+      if (set === '비') return { type: 'rain', heavy: false };
+      if (SNOW_CODES.indexOf(code) >= 0) return { type: 'snow', heavy: HEAVY_SNOW.indexOf(code) >= 0 };
+      if ((code >= 51 && code <= 67) || (code >= 80 && code <= 82) || code >= 95) return { type: 'rain', heavy: HEAVY_RAIN.indexOf(code) >= 0 };
+      return null;
+    }
+
+    function glowSprite() {
+      if (glow) return glow;
+      glow = document.createElement('canvas');
+      glow.width = glow.height = 128;
+      const g = glow.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      r.addColorStop(0, 'rgba(255, 205, 120, 1)');
+      r.addColorStop(0.35, 'rgba(255, 170, 70, 0.45)');
+      r.addColorStop(1, 'rgba(255, 150, 40, 0)');
+      g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+      return glow;
+    }
+
+    // 지도 좌표계(카메라 이동이 적용된 상태)에서 호출
+    function lights(camX, camY, vW, vH) {
+      if (!isFloor1() || !state.isNightMap) return;
+      const t = performance.now() / 1000, img = glowSprite();
+      const seen = (x, y, r) => x + r > camX && x - r < camX + vW && y + r > camY && y - r < camY + vH;
+      const put = (x, y, r, a) => {
+        if (!seen(x, y, r)) return;
+        ctx.globalAlpha = a; ctx.drawImage(img, x - r, y - r, r * 2, r * 2);
+      };
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      LAMPS.forEach((p, i) => put(p[0], p[1], 62, 0.34 + 0.08 * Math.sin(t * 2.3 + i * 1.7) + 0.03 * Math.sin(t * 11 + i)));
+      WARM.forEach((p, i) => put(p[0], p[1], p[2], 0.17 + 0.04 * Math.sin(t * 1.6 + i)));
+
+      // 등대 빛: 마주 보는 두 갈래가 천천히 회전
+      const lx = LIGHTHOUSE[0], ly = LIGHTHOUSE[1], len = 1700;
+      if (seen(lx, ly, len)) {
+        ctx.globalAlpha = 1;
+        for (let k = 0; k < 2; k++) {
+          const a = t * 0.45 + k * Math.PI;
+          [[0.17, 0.10], [0.07, 0.14]].forEach(w => { // 넓고 옅은 빛 + 좁고 밝은 심지
+            const g = ctx.createRadialGradient(lx, ly, 0, lx, ly, len);
+            g.addColorStop(0, 'rgba(255, 240, 190, ' + (w[1] * 2.4) + ')');
+            g.addColorStop(0.45, 'rgba(255, 235, 175, ' + w[1] + ')');
+            g.addColorStop(1, 'rgba(255, 230, 160, 0)');
+            ctx.fillStyle = g;
+            ctx.beginPath(); ctx.moveTo(lx, ly); ctx.arc(lx, ly, len, a - w[0], a + w[0]); ctx.closePath(); ctx.fill();
+          });
+        }
+        put(lx, ly, 150, 0.7 + 0.15 * Math.sin(t * 3));
+      }
+      ctx.restore();
+    }
+
+    // 화면 좌표계에서 호출
+    function weather(camX, camY, vW, vH) {
+      const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05);
+      last = now;
+      const moveX = prevCam ? camX - prevCam[0] : 0, moveY = prevCam ? camY - prevCam[1] : 0;
+      prevCam = [camX, camY];
+      refresh();
+      const k = isFloor1() ? kind() : null;
+      if (!k) { drops = []; dropsKind = ''; return; }
+
+      const snow = k.type === 'snow';
+      const area = Math.min(2, vW * vH / (1400 * 900)) * (vW < 800 ? 0.8 : 1);
+      const count = Math.round((snow ? (k.heavy ? 420 : 170) : (k.heavy ? 380 : 190)) * Math.max(0.3, area));
+      if (dropsKind !== k.type) { drops = []; dropsKind = k.type; }
+      while (drops.length < count) drops.push({ x: Math.random() * vW, y: Math.random() * vH, s: Math.random(), p: Math.random() * 6.28 });
+      drops.length = count;
+
+      ctx.save();
+      ctx.beginPath(); // 건물 안은 제외하고 그린다
+      ctx.rect(0, 0, vW, vH);
+      HOUSE.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](p[0] - camX, p[1] - camY));
+      ctx.closePath();
+      ctx.clip('evenodd');
+
+      if (!snow) { ctx.fillStyle = 'rgba(35, 55, 85, ' + (k.heavy ? 0.2 : 0.11) + ')'; ctx.fillRect(0, 0, vW, vH); }
+      ctx.fillStyle = '#fff';
+      ctx.strokeStyle = 'rgba(190, 215, 255, 0.55)';
+      ctx.lineWidth = 1.4;
+      if (!snow) ctx.beginPath();
+      drops.forEach(d => {
+        if (snow) {
+          d.y += (35 + d.s * 70) * dt;
+          d.x += (Math.sin(now / 900 + d.p) * 22 + 10) * dt;
+        } else {
+          d.y += (650 + d.s * 350) * dt;
+          d.x += 110 * dt;
+        }
+        d.x = ((d.x - moveX) % vW + vW) % vW; // 화면 이동만큼 함께 밀고, 벗어나면 반대편에서 다시
+        d.y = ((d.y - moveY) % vH + vH) % vH;
+        if (snow) {
+          ctx.globalAlpha = 0.55 + d.s * 0.4;
+          ctx.beginPath(); ctx.arc(d.x, d.y, 1.2 + d.s * d.s * 3, 0, 6.2832); ctx.fill();
+        } else {
+          ctx.moveTo(d.x, d.y); ctx.lineTo(d.x - 3, d.y - 14 - d.s * 8);
+        }
+      });
+      if (!snow) ctx.stroke();
+      ctx.restore();
+    }
+
+    return { lights: lights, weather: weather, _state: () => ({ code: code, kind: kind(), drops: drops.length }) };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -4176,6 +4317,8 @@
     drawAIBot2(false, 'front');
 
 
+    SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
+
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
     if (state.avatar.isFiring) drawJangPung(state.avatar.x, state.avatar.y + state.avatar.jumpY, state.avatar.fireDirection, state.avatar.fireType);
     VILLAGERS.drawBubbles();
@@ -4198,6 +4341,8 @@
     drawSpecialMarkers();
 
     ctx.restore();
+
+    SKYFX.weather(camX, camY, vW, vH); // [하늘 연출] 눈·비
 
     // [v35.5] 미니맵 업데이트 호출
     updateMiniMap();
@@ -6566,7 +6711,7 @@
 
   // ── Failsafe 기본값 렌더링 ──
   function _applyWeatherFallback() {
-    _applyWeatherDOM('☀️', '21.5°C', { cls: 'good', label: '좋음' });
+    _applyWeatherDOM('🌡️', '--°C', { cls: 'good', label: '--' }); // 못 받았을 때 가짜 값을 보이지 않는다
   }
 
   // ── 메인 날씨 업데이트 함수 ──
