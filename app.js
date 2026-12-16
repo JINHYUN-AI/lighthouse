@@ -1117,6 +1117,7 @@
           state.aiBotConfig = metaData.aiBotConfig; // [신규] AIbot 탭 캐릭터 폴더 ID
           state.fountainConfig = metaData.fountainConfig || null; // [분수대] 폴더 ID
           state.cinemaConfig = metaData.cinemaConfig || null; // [시네마] 극장 조명 폴더 ID
+          state.villagerCount = metaData.villagerCount; // [마을 주민] MapConfig 탭 J2 인원 수
           // [속도] 메타버스 BGM(약 9MB)/발자국 음원은 입장 완료 후 내려받음 (맵 로딩 대역폭 확보)
           try {
             const bgmFileId = metaData.bgmConfigs && metaData.bgmConfigs.metaverseId;
@@ -3455,7 +3456,7 @@
      - 행동: 산책(walk) · 서성이기(loiter) · 쉬기(rest) · 모여서 이야기(group) · 인사
   ════════════════════════════════════════════════════════════ */
   const VILLAGERS = (function () {
-    const TOTAL = 35;          // villagers 폴더의 캐릭터 수(전원이 동시에 다닌다)
+    const TOTAL = 35;          // villagers 폴더의 캐릭터 수(다니는 인원은 MapConfig 탭 J2로 지정)
     const CELL = 24;           // 길찾기 격자 크기(px)
     const TOP = 1110;          // 이 높이 아래(발 위치)가 마을
     // 등대의집 건물 안쪽 영역(지도 좌표)
@@ -3619,6 +3620,18 @@
       Object.assign(v, { x: best.x, y: best.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
     }
 
+    // MapConfig 탭 J2 인원(1~35)을 구역별 정원 비율대로 나눈다. 값이 없으면 전원
+    function zoneQuotas() {
+      const n = Math.floor(Number(state.villagerCount));
+      const count = n >= 1 && n <= TOTAL ? n : TOTAL;
+      const q = ZONES.map(z => Math.floor(z.n * count / TOTAL));
+      let left = count - q.reduce((a, b) => a + b, 0);
+      ZONES.map((z, i) => ({ i: i, rest: (z.n * count) % TOTAL, tie: Math.random() }))
+        .sort((a, b) => b.rest - a.rest || a.tie - b.tie)
+        .forEach(o => { if (left > 0) { q[o.i]++; left--; } });
+      return q;
+    }
+
     function build() {
       mask = state.collisionMask;
       buildGrid();
@@ -3626,8 +3639,9 @@
       if (!cells.length) return;
       // 캐릭터 순서를 섞어 매번 다른 구역에 배치
       const order = Array.from({ length: TOTAL }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
-      ZONES.forEach(z => {
-        for (let i = 0; i < z.n && order.length; i++) {
+      const quotas = zoneQuotas();
+      ZONES.forEach((z, zi) => {
+        for (let i = 0; i < quotas[zi] && order.length; i++) {
           const v = { zone: z };
           place(v);
           loadSprite(v, order.pop());
