@@ -180,6 +180,7 @@
     mapLoaded: false,
     currentFloor: 1,
     currentMapImg: null,
+    mapFileId: '',          // 지금 그려진 지도 파일 ID
     collisionMask: null,
     foregroundMask: null,
     foregroundCanvas: null,
@@ -1211,15 +1212,16 @@
     // 1. 핵심 비주얼(맵 이미지) 우선 로드 (썸네일 직링크 - 초고속)
     const loadVisual = () => new Promise(res => {
       const img = new Image();
-      img.onload = () => {
-        state.currentMapImg = img;
+      img.onload = () => WINTER.dress(img, activeMapFileId).then(map => { // [겨울 마을] 낮 지도 꾸미기
+        state.currentMapImg = map;
+        state.mapFileId = activeMapFileId;
         if (state.firstEntry) {
           state.avatar.x = 1900; // 좌상단(0,0) 기준 X 좌표
           state.avatar.y = 1900; // 좌상단(0,0) 기준 Y 좌표
           state.firstEntry = false;
         }
-        res(img);
-      };
+        res(map);
+      });
       img.onerror = () => { console.error("Map Load Error"); res(null); };
       img.src = "https://drive.google.com/thumbnail?id=" + activeMapFileId + "&sz=w4000";
     });
@@ -4326,6 +4328,92 @@
     return { begin: begin, run: run };
   })();
 
+  /* ════════════════════════════════════════════════════════════
+     [겨울 마을] 12~2월 1층: 낮 지도를 푸른 빛으로 낮추고 창에 불, 마을 나무에 전구
+     - 창문 빛은 winter/windows.png(낮 지도 좌표로 미리 만든 그림). 지도 그림을 바꾸면 다시 만들어야 하므로
+       아래 지도 파일 ID와 일치할 때만 켠다
+  ════════════════════════════════════════════════════════════ */
+  const WINTER = (function () {
+    const DAY_ID = '1sRNpHndXKwUHJssvpk8i5wX9d60zds5-', NIGHT_ID = '1phwfTIecNLlajz__x-L2XcfonSbpw_-7';
+    const HOUSE = [[1278, 329], [1606, 329], [1606, 184], [1752, 184], [1752, 84], [2295, 84], [2295, 138], [2540, 138], [2975, 673], [2975, 915], [1278, 915]];
+    // 마을 나무 [가운데 x, 꼭대기 y, 밑동 y, 반폭]
+    const TREES = [[930, 1400, 1490, 36], [1412, 1404, 1490, 30], [1194, 1600, 1652, 26], [1274, 1594, 1696, 36], [1364, 1704, 1756, 24], [1436, 1668, 1770, 44], [1504, 1696, 1860, 48], [1588, 1824, 1904, 28], [1770, 2010, 2070, 22], [1936, 2016, 2090, 26], [1950, 2124, 2166, 18], [2458, 1196, 1280, 28], [2546, 1172, 1280, 42], [2620, 1186, 1286, 34], [3396, 1200, 1310, 36], [484, 1580, 1696, 38], [164, 1430, 1514, 38], [56, 1936, 2016, 28]];
+    const COLORS = ['#ff5a5a', '#ffd84d', '#5ee06a', '#5ab8ff', '#ff8ad8'];
+    let bulbs = null, sprites = null;
+
+    const inSeason = () => [11, 0, 1].indexOf(new Date(Date.now() + 9 * 3600000).getUTCMonth()) >= 0; // 한국 시각 12~2월
+
+    // 낮 지도 그림을 겨울 분위기로 바꿔 돌려준다. 조건이 안 맞거나 실패하면 원본 그대로
+    function dress(img, fileId) {
+      if (fileId !== DAY_ID || !inSeason()) return Promise.resolve(img);
+      return new Promise(res => {
+        const win = new Image();
+        win.onload = () => {
+          try {
+            const c = document.createElement('canvas');
+            c.width = img.width; c.height = img.height;
+            const g = c.getContext('2d'), k = img.width / 3600;
+            g.drawImage(img, 0, 0);
+            g.save(); // 건물 안은 밝게 두고 바깥만 낮춘다
+            g.beginPath(); g.rect(0, 0, c.width, c.height);
+            HOUSE.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p[0] * k, p[1] * k));
+            g.closePath(); g.clip('evenodd');
+            g.globalCompositeOperation = 'multiply';
+            g.fillStyle = '#aab4d4'; g.fillRect(0, 0, c.width, c.height);
+            g.restore();
+            g.drawImage(win, 0, 0, c.width, c.height);
+            res(c);
+          } catch (e) { console.warn('[겨울] 지도 꾸미기 실패:', e); res(img); }
+        };
+        win.onerror = () => res(img);
+        win.src = (location.hostname.indexOf('google') >= 0 ? 'https://light4u.kr/' : '') + 'winter/windows.png';
+      });
+    }
+
+    function sprite(color) {
+      const c = document.createElement('canvas');
+      c.width = c.height = 20;
+      const g = c.getContext('2d'), r = g.createRadialGradient(10, 10, 0, 10, 10, 10);
+      r.addColorStop(0, color); r.addColorStop(0.3, color); r.addColorStop(0.34, color + '66'); r.addColorStop(1, color + '00');
+      g.fillStyle = r; g.fillRect(0, 0, 20, 20);
+      return c;
+    }
+
+    function build() {
+      sprites = COLORS.map(sprite);
+      let s = 7;
+      const rnd = () => (s = (s * 16807) % 2147483647) / 2147483647;
+      bulbs = [];
+      TREES.forEach(t => {
+        const x = t[0], top = t[1], h = t[2] - t[1], hw = t[3];
+        for (let row = 1; row <= 5; row++) {
+          const f = row / 6, w = hw * (0.25 + 0.75 * f), y = top + h * f * 0.95, n = 2 + row;
+          for (let i = 0; i < n; i++) {
+            const u = i / (n - 1) * 2 - 1;
+            bulbs.push({ x: x + u * w * 0.85, y: y + (1 - u * u) * 5 + (rnd() - 0.5) * 4, c: Math.floor(rnd() * 5), p: rnd() * 6.28, size: 17 });
+          }
+        }
+        bulbs.push({ x: x, y: top + 2, c: 1, p: rnd() * 6.28, size: 30 }); // 꼭대기 별
+      });
+    }
+
+    // 지도 좌표계에서 호출(벽면을 덮은 뒤, 캐릭터를 그리기 전)
+    function trees(camX, camY, vW, vH) {
+      if (!inSeason() || (state.mapFileId !== DAY_ID && state.mapFileId !== NIGHT_ID)) return;
+      if (!bulbs) build();
+      const t = performance.now() / 1000;
+      ctx.save();
+      bulbs.forEach(b => {
+        if (b.x < camX - 20 || b.x > camX + vW + 20 || b.y < camY - 20 || b.y > camY + vH + 20) return;
+        ctx.globalAlpha = 0.68 + 0.32 * Math.sin(t * 2.4 + b.p);
+        ctx.drawImage(sprites[b.c], b.x - b.size / 2, b.y - b.size / 2, b.size, b.size);
+      });
+      ctx.restore();
+    }
+
+    return { dress: dress, trees: trees };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -4364,6 +4452,7 @@
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
+    WINTER.trees(camX, camY, vW, vH); // [겨울 마을] 나무 전구
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
