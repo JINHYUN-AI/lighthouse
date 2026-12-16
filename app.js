@@ -3451,6 +3451,7 @@
     updateAIBot(dt);
     updateAIBot2(dt);
     VILLAGERS.update(dt); // [마을 주민]
+    VILLAGERS.welcome(dt); // [안내 챗봇] 첫 입장 마중
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
     // [시네마 극장] 조명 회전 애니메이션 프레임 업데이트
@@ -3491,6 +3492,7 @@
 
     let list = [], groups = [], cells = [], grid = null, cols = 0, rows = 0, mask = null;
     let groupTimer = 3;
+    let botZones = {};
 
     const rand = (a, b) => a + Math.random() * (b - a);
     const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -3540,6 +3542,11 @@
       main.forEach(i => grid[i] = 1);
       room.forEach(i => grid[i] = 1);
       cells = main;
+      // 안내 챗봇 담당 구역: 건물 안 + 정문 앞 / 마을
+      botZones = {
+        inside: main.filter(i => { const p = center(i); return inHouse(p.x, p.y) || (p.x > 1900 && p.x < 2400 && p.y >= 915 && p.y < 1280); }),
+        village: main.filter(i => center(i).y >= TOP)
+      };
 
       const hidden = p => !!(state.foregroundMask && state.foregroundMask[Math.floor(p.y) * mw + Math.floor(p.x)] === 1);
       ZONES.forEach(z => {
@@ -3835,7 +3842,68 @@
       });
     }
 
-    return { update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
+    // [안내 챗봇] 정해진 동선 대신 담당 구역을 자유롭게 다닌다(파랑: 건물 안·정문, 빨강: 마을)
+    let welcomed = false, welcomeWait = 3;
+
+    // 챗봇 한 대를 움직인다. 길찾기 준비 전이면 false(기존 동선 사용)
+    function roam(bot, dt, zone) {
+      if (!grid || mask !== state.collisionMask || !botZones[zone] || !botZones[zone].length) return false;
+      if (state.currentFloor !== 1 && state.currentFloor !== '1') return false;
+      dt = Math.min(dt, 0.1);
+      let r = bot.roam;
+      if (!r || r.mask !== mask) {
+        const p = center(pick(botZones[zone]));
+        r = bot.roam = { mask: mask, x: p.x, y: p.y, path: [], wait: rand(0.5, 2), dir: 'down', welcome: 0, repath: 0 };
+      }
+      if (r.welcome > 0) {                       // 처음 온 방문자 마중: 내 위치로 빠르게 이동
+        r.welcome -= dt; r.repath -= dt;
+        if (r.repath <= 0) { r.repath = 1; r.path = findPath(r, nearestCell(state.avatar.x + 32, state.avatar.y + 90)); }
+      } else if (!r.path.length) {
+        r.wait -= dt;
+        if (r.wait <= 0) {
+          const pool = botZones[zone];
+          let goal = pick(pool);
+          for (let k = 0; k < 30; k++) {
+            const i = pick(pool), p = center(i), d = Math.hypot(p.x - r.x, p.y - r.y);
+            if (d >= 150 && d <= 800) { goal = i; break; }
+          }
+          r.path = findPath(r, goal);
+          r.wait = rand(1.5, 4);
+        }
+      }
+      if (r.path.length) {
+        const t = r.path[0], dx = t.x - r.x, dy = t.y - r.y, d = Math.hypot(dx, dy), move = (r.welcome > 0 ? 140 : 55) * dt;
+        face(r, t.x, t.y);
+        if (d <= move) { r.x = t.x; r.y = t.y; r.path.shift(); }
+        else { r.x += dx / d * move; r.y += dy / d * move; }
+        bot.animTimer += dt;
+        if (bot.animTimer >= 0.25) { bot.animTimer = 0; bot.animFrame = bot.animFrame === 1 ? 2 : 1; }
+      }
+      bot.x = r.x - 32; bot.y = r.y - 90; bot.direction = r.dir;
+      return true;
+    }
+
+    // 입장 후 한 번, 가까운 챗봇이 다가와 인사한다
+    function welcome(dt) {
+      const bots = [state.aiBot, state.aiBot2].filter(b => b && b.active && b.roam);
+      if (!bots.length) return;
+      const dist = b => Math.hypot(state.avatar.x - b.x, state.avatar.y - b.y);
+      if (!welcomed) {
+        welcomeWait -= dt;
+        if (welcomeWait > 0) return;
+        welcomed = true;
+        const b = bots.slice().sort((a, c) => dist(a) - dist(c))[0];
+        b.roam.welcome = 25; b.roam.repath = 0;
+      }
+      bots.forEach(b => {
+        if (b.roam.welcome > 0 && dist(b) < 85) {
+          b.greetUntil = Date.now() + 6000;
+          b.roam.welcome = 0; b.roam.path = []; b.roam.wait = 2;
+        }
+      });
+    }
+
+    return { roam: roam, welcome: welcome, update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
   })();
 
   function updateAIBot(dt) {
@@ -3860,6 +3928,7 @@
     }
 
     bot.isPaused = false;
+    if (VILLAGERS.roam(bot, dt, 'inside')) return; // 자유 동선
     const targetWp = bot.waypoints[bot.waypointIdx];
     if (!targetWp) return;
 
@@ -3930,6 +3999,7 @@
     }
 
     bot.isPaused = false;
+    if (VILLAGERS.roam(bot, dt, 'village')) return; // 자유 동선
     const targetWp = bot.waypoints[bot.waypointIdx];
     if (!targetWp) return;
 
@@ -4028,6 +4098,8 @@
         isPrompt = true;
       }
 
+      if (bot.greetUntil > Date.now()) { speechMsg = '어서 오세요! 궁금한 점은 저에게 물어보세요 😊'; isPrompt = false; }
+
       const msgW = ctx.measureText(speechMsg).width + 24;
       const bX = bot.x + 32;
       const bY = bot.y - 25;
@@ -4105,6 +4177,8 @@
         speechMsg = "💡 [F] 키를 눌러 AI 어시스턴트와 대화해보세요!";
         isPrompt = true;
       }
+
+      if (bot.greetUntil > Date.now()) { speechMsg = '어서 오세요! 궁금한 점은 저에게 물어보세요 😊'; isPrompt = false; }
 
       const msgW = ctx.measureText(speechMsg).width + 24;
       const bX = bot.x + 32;
