@@ -183,6 +183,7 @@
     collisionMask: null,
     foregroundMask: null,
     foregroundCanvas: null,
+    fgBase: null,           // 벽면 픽셀별 밑선 높이(가림 순서 판정)
     colorMap: null, // [v9.2] 컬러 매칭 맵
     objectColorMap: null, // [v12.8] 오브젝트 매칭 맵 (F열)
     aiBotConfig: null, // [신규] AIbot 탭 캐릭터 폴더 ID
@@ -991,6 +992,18 @@
       else { state.foregroundMask[i / 4] = 0; d[i + 3] = 0; }
     }
     mCtx.putImageData(mData, 0, 0);
+    // 세로줄마다 아래에서 위로 훑어, 이어진 벽 조각의 맨 아래 높이를 기록(2px 이하 틈은 같은 벽)
+    state.fgBase = new Uint16Array(w * h);
+    for (let x = 0; x < w; x++) {
+      let base = 0, gap = 99;
+      for (let y = h - 1; y >= 0; y--) {
+        if (state.foregroundMask[y * w + x] === 1) {
+          if (gap > 2) base = y;
+          state.fgBase[y * w + x] = base;
+          gap = 0;
+        } else gap++;
+      }
+    }
     state.foregroundCanvas = document.createElement('canvas');
     state.foregroundCanvas.width = w; state.foregroundCanvas.height = h;
     const fCtx = state.foregroundCanvas.getContext('2d');
@@ -2415,6 +2428,7 @@
 
       if (state.allBitmaps[p.personality] && state.allBitmaps[p.personality][asset]) {
         ctx.save(); // [v20.2 FIX] 매트릭스 스택 보호를 위해 save 추가
+        const end = filterBehind === true ? OCC.begin(p.x + 32, p.y + 90) : null;
         const bit = state.allBitmaps[p.personality][asset];
         const drawY = p.y + (p.jumpY || 0);
 
@@ -2506,6 +2520,7 @@
           }
         }
 
+        if (end) end();
         drawSpeechBubble(p, p.message, p.localMsgTime || p.msgTime);
 
         // [v16.0] 타 플레이어 장풍 렌더링
@@ -3778,11 +3793,13 @@
         if (shouldSkipForFountain(x, y, fountainSort)) return;
         const behind = !!(state.foregroundMask && state.foregroundMask[Math.floor(v.y) * mapW + Math.floor(v.x)] === 1);
         if (behind !== filterBehind) return;
+        const end = behind ? OCC.begin(v.x, v.y) : null;
         const moving = v.path.length && !(v.greet > 0);
         const f = moving ? [1, 2, 3, 2][Math.floor(v.anim) % 4] : 2;
         ctx.fillStyle = 'rgba(0,0,0,0.18)';
         ctx.beginPath(); ctx.ellipse(v.x, v.y - 2, 20, 8, 0, 0, Math.PI * 2); ctx.fill();
         ctx.drawImage(v.frames[v.dir + '_' + f], x, y, 64, 96);
+        if (end) end();
       });
     }
 
@@ -4253,6 +4270,62 @@
     return { lights: lights, weather: weather, _state: () => ({ code: code, kind: kind(), drops: drops.length }) };
   })();
 
+  /* [벽 가림] 벽마다 밑선(땅에 닿는 높이)을 계산해, 발보다 아래까지 내려온 벽만 캐릭터를 가린다.
+     (발이 벽면 영역에 들어간 캐릭터만 해당. 위쪽에 있는 담장 등은 캐릭터 뒤에 남는다) */
+  const OCC = (function () {
+    const BW = 300, BH = 300;            // 캐릭터 주변에 따로 그리는 영역(이름표·체력바·광채 포함)
+    let off = null, hole = null, image = null, pixels = null;
+
+    const isBehind = (footX, footY) => !!(state.foregroundMask && state.currentMapImg &&
+      state.foregroundMask[Math.floor(footY) * state.currentMapImg.width + Math.floor(footX)] === 1);
+
+    // 이후 그리기를 임시 캔버스로 돌리고, 돌려준 함수를 부르면 가려지는 부분을 지워 화면에 얹는다
+    function begin(footX, footY) {
+      if (!state.fgBase || !state.currentMapImg) return () => { };
+      if (!off) {
+        off = document.createElement('canvas'); hole = document.createElement('canvas');
+        hole.width = BW; hole.height = BH;
+        image = hole.getContext('2d').createImageData(BW, BH);
+        pixels = new Uint32Array(image.data.buffer);
+      }
+      const dpr = window.devicePixelRatio || 1, mw = state.currentMapImg.width, mh = state.currentMapImg.height;
+      const x0 = Math.floor(footX) - BW / 2, y0 = Math.floor(footY) - 240, foot = Math.floor(footY);
+      if (off.width !== Math.round(BW * dpr) || off.height !== Math.round(BH * dpr)) { off.width = Math.round(BW * dpr); off.height = Math.round(BH * dpr); }
+      const main = ctx, o = off.getContext('2d');
+      o.setTransform(1, 0, 0, 1, 0, 0); o.clearRect(0, 0, off.width, off.height);
+      o.save();
+      o.setTransform(dpr, 0, 0, dpr, -x0 * dpr, -y0 * dpr);
+      ctx = o;
+      return () => {
+        ctx = main;
+        o.restore();
+        pixels.fill(0);
+        for (let y = Math.max(0, -y0); y < BH && y0 + y < mh; y++) {
+          const row = (y0 + y) * mw;
+          for (let x = Math.max(0, -x0); x < BW && x0 + x < mw; x++) {
+            if (state.fgBase[row + x0 + x] >= foot) pixels[y * BW + x] = 0xff000000;
+          }
+        }
+        hole.getContext('2d').putImageData(image, 0, 0);
+        o.save();
+        o.setTransform(1, 0, 0, 1, 0, 0);
+        o.globalCompositeOperation = 'destination-out';
+        o.drawImage(hole, 0, 0, off.width, off.height);
+        o.restore();
+        main.drawImage(off, x0, y0, BW, BH);
+      };
+    }
+
+    // 캐릭터 한 명을 그리는 함수(fn)를 감싼다. at: { x, y } 캐릭터 좌표
+    function run(at, fn) {
+      if (!at || !isBehind(at.x + 32, at.y + 90)) return fn();
+      const end = begin(at.x + 32, at.y + 90);
+      try { fn(); } finally { end(); }
+    }
+
+    return { begin: begin, run: run };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -4283,24 +4356,23 @@
 
     ctx.save(); ctx.translate(-camX, -camY);
 
-    // 1. Z-Index 1단계: 건물 벽/전경 뒤에 가려져야 하는 플레이어(뒤에 있는 사람)들을 먼저 그림
-    VILLAGERS.draw(true, 'behind');
-    drawOtherPlayers(true, 'behind');
-    drawAvatar(true, 'behind');
-    drawAIBot(true, 'behind');
-    drawAIBot2(true, 'behind');
+    // 1. Z-Index 1단계: 벽 뒤에 놓인 시설물(분수대·시네마)
     drawFountain(true);
     drawCinema(true);
-    VILLAGERS.draw(true, 'front');
-    drawOtherPlayers(true, 'front');
-    drawAvatar(true, 'front');
-    drawAIBot(true, 'front');
-    drawAIBot2(true, 'front');
 
-    // 2. Z-Index 2단계: 건물 벽, 창문 틀, 난간 등 전경 레이어(foregroundCanvas)를 그 위에 덮어씌움
+    // 2. Z-Index 2단계: 건물 벽, 창문 틀, 난간 등 전경 레이어(foregroundCanvas)를 덮어씌움
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
+
+    // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
+    ['behind', 'front'].forEach(sort => {
+      VILLAGERS.draw(true, sort);
+      drawOtherPlayers(true, sort);
+      OCC.run(state.avatar, () => drawAvatar(true, sort));
+      OCC.run(state.aiBot, () => drawAIBot(true, sort));
+      OCC.run(state.aiBot2, () => drawAIBot2(true, sort));
+    });
 
     // 3. Z-Index 3단계: 건물 벽 앞(도로 등)에 서 있는 플레이어들을 최종 렌더링
     VILLAGERS.draw(false, 'behind');
