@@ -3433,6 +3433,7 @@
     // [신규] AI봇 순찰 이동 및 근접 감지 로직 업데이트
     updateAIBot(dt);
     updateAIBot2(dt);
+    VILLAGERS.update(dt); // [마을 주민]
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
     // [시네마 극장] 조명 회전 애니메이션 프레임 업데이트
@@ -3447,6 +3448,297 @@
   }
 
   // [신규] AI봇 순찰 이동 및 플레이어 접근 감지 엔진
+  /* ════════════════════════════════════════════════════════════
+     [마을 주민 모듈] 야외 마을(1층 지도, 울타리 아래)을 돌아다니는 캐릭터
+     - 이름 없이 villagers/번호/ 그림만 사용 (네임택·접속기록·Firebase 동기화 없음)
+     - 움직임은 각 접속자 화면에서만 계산
+     - 행동: 산책(walk) · 서성이기(loiter) · 쉬기(rest) · 모여서 이야기(group) · 인사
+  ════════════════════════════════════════════════════════════ */
+  const VILLAGERS = (function () {
+    const TOTAL = 33;          // villagers 폴더의 캐릭터 수
+    const COUNT = 15;          // 동시에 다니는 인원
+    const CELL = 24;           // 길찾기 격자 크기(px)
+    const TOP = 1110;          // 이 높이 아래(발 위치)만 마을
+    const BASE = location.hostname.indexOf('google') >= 0 ? 'https://light4u.kr/villagers/' : 'villagers/';
+    // 모이는 장소(지도 좌표, 발 위치): 분수대 주변·길목·대문 앞·게시판·도서관 앞
+    const SPOTS = [[1900, 1930], [2260, 1950], [1930, 1550], [2150, 1160], [1850, 2160], [2900, 1560], [800, 1600]];
+    const CHAT = ['😊', '💬', '🎵', '👍', '☕', '❄️', '😄'];
+
+    let list = [], groups = [], cells = [], grid = null, cols = 0, rows = 0, mask = null;
+    let groupTimer = 3, swapTimer = 40;
+
+    const rand = (a, b) => a + Math.random() * (b - a);
+    const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+    // 충돌 지도에서 걸을 수 있는 칸을 만들고, 서로 이어진 가장 넓은 구역만 남긴다(건물 안 고립 공간 제외)
+    function buildGrid() {
+      const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
+      cols = Math.floor(mw / CELL); rows = Math.floor(mh / CELL);
+      const free = new Uint8Array(cols * rows);
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const cx = c * CELL + CELL / 2, cy = r * CELL + CELL / 2;
+          if (cy < TOP || cy > mh - 20 || cx < 30 || cx > mw - 30) continue;
+          let ok = true;
+          for (let y = cy - 14; ok && y <= cy + 14; y += 7) {
+            for (let x = cx - 18; x <= cx + 18; x += 6) {
+              if (mask[Math.floor(y) * mw + Math.floor(x)] === 1) { ok = false; break; }
+            }
+          }
+          if (ok) free[r * cols + c] = 1;
+        }
+      }
+      const seen = new Uint8Array(cols * rows);
+      let best = [];
+      for (let i = 0; i < free.length; i++) {
+        if (!free[i] || seen[i]) continue;
+        const comp = [i]; seen[i] = 1;
+        for (let h = 0; h < comp.length; h++) {
+          neighbors(comp[h]).forEach(n => { if (free[n] && !seen[n]) { seen[n] = 1; comp.push(n); } });
+        }
+        if (comp.length > best.length) best = comp;
+      }
+      grid = new Uint8Array(cols * rows);
+      best.forEach(i => grid[i] = 1);
+      cells = best;
+    }
+
+    function neighbors(i) {
+      const c = i % cols, out = [];
+      if (c > 0) out.push(i - 1);
+      if (c < cols - 1) out.push(i + 1);
+      if (i >= cols) out.push(i - cols);
+      if (i < cols * (rows - 1)) out.push(i + cols);
+      return out;
+    }
+
+    const center = i => ({ x: (i % cols) * CELL + CELL / 2, y: Math.floor(i / cols) * CELL + CELL / 2 });
+    const cellAt = (x, y) => Math.floor(y / CELL) * cols + Math.floor(x / CELL);
+    const walkable = (x, y) => x >= 0 && y >= 0 && x < cols * CELL && y < rows * CELL && grid[cellAt(x, y)] === 1;
+
+    function nearestCell(x, y) {
+      let best = cells[0], bd = Infinity;
+      cells.forEach(i => {
+        const p = center(i), d = (p.x - x) * (p.x - x) + (p.y - y) * (p.y - y);
+        if (d < bd) { bd = d; best = i; }
+      });
+      return best;
+    }
+
+    function randomCellNear(x, y, min, max) {
+      for (let k = 0; k < 40; k++) {
+        const i = pick(cells), p = center(i), d = Math.hypot(p.x - x, p.y - y);
+        if (d >= min && d <= max) return i;
+      }
+      return pick(cells);
+    }
+
+    function lineClear(a, b) {
+      const n = Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / 8);
+      for (let k = 1; k <= n; k++) {
+        if (!walkable(a.x + (b.x - a.x) * k / n, a.y + (b.y - a.y) * k / n)) return false;
+      }
+      return true;
+    }
+
+    // 너비 우선 탐색으로 길을 찾고, 직선으로 갈 수 있는 구간은 곧게 편다
+    function findPath(v, goal) {
+      const start = walkable(v.x, v.y) ? cellAt(v.x, v.y) : nearestCell(v.x, v.y);
+      const prev = new Int32Array(cols * rows).fill(-1);
+      prev[start] = start;
+      const q = [start];
+      for (let h = 0; h < q.length && prev[goal] < 0; h++) {
+        neighbors(q[h]).forEach(n => { if (grid[n] && prev[n] < 0) { prev[n] = q[h]; q.push(n); } });
+      }
+      if (prev[goal] < 0) return [];
+      const raw = [];
+      for (let i = goal; i !== start; i = prev[i]) raw.unshift(center(i));
+      const path = [];
+      let from = { x: v.x, y: v.y }, k = 0;
+      while (k < raw.length) {
+        let far = k;
+        while (far + 1 < raw.length && lineClear(from, raw[far + 1])) far++;
+        path.push(raw[far]); from = raw[far]; k = far + 1;
+      }
+      return path;
+    }
+
+    function loadSprite(v, no) {
+      v.no = no; v.frames = null;
+      const frames = {};
+      let left = 12;
+      ['up', 'down', 'left', 'right'].forEach(d => [1, 2, 3].forEach(f => {
+        const img = new Image();
+        img.onload = () => { frames[d + '_' + f] = img; if (--left === 0 && v.no === no) v.frames = frames; };
+        img.src = BASE + String(no).padStart(2, '0') + '/' + d + '_' + f + '.png';
+      }));
+    }
+
+    function unusedNo() {
+      const used = list.map(v => v.no), pool = [];
+      for (let n = 1; n <= TOTAL; n++) if (used.indexOf(n) < 0) pool.push(n);
+      return pick(pool);
+    }
+
+    function place(v) {
+      const p = center(pick(cells));
+      Object.assign(v, { x: p.x, y: p.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
+    }
+
+    function build() {
+      mask = state.collisionMask;
+      buildGrid();
+      groups = []; list = [];
+      if (!cells.length) return;
+      for (let i = 0; i < COUNT; i++) {
+        const v = { speed: rand(55, 95) };
+        place(v);
+        loadSprite(v, unusedNo());
+        list.push(v);
+      }
+    }
+
+    // 다음 할 일 정하기
+    function decide(v) {
+      const r = Math.random();
+      if (v.hops > 0 || r < 0.25) {          // 서성이기: 근처를 짧게 오가기
+        v.hops = v.hops > 0 ? v.hops - 1 : Math.floor(rand(2, 5));
+        v.mode = 'loiter';
+        v.path = findPath(v, randomCellNear(v.x, v.y, 24, 90));
+      } else if (r < 0.8) {                  // 산책
+        v.mode = 'walk';
+        v.path = findPath(v, randomCellNear(v.x, v.y, 200, 800));
+      } else {                               // 쉬기
+        v.mode = 'rest';
+        v.wait = rand(3, 8);
+        v.dir = pick(['down', 'left', 'right']);
+      }
+    }
+
+    // 2~4명을 한 장소에 둥글게 모은다
+    function formGroup() {
+      const spots = SPOTS.filter(s => !groups.some(g => g.spot === s));
+      const free = list.filter(v => !v.group);
+      if (!spots.length || free.length < 2) return;
+      const spot = pick(spots);
+      const c = center(nearestCell(spot[0], spot[1]));
+      free.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
+      const members = free.slice(0, Math.min(free.length, Math.floor(rand(2, 5))));
+      const g = { spot: spot, x: c.x, y: c.y, time: rand(14, 24), members: members, talk: 1 };
+      const start = rand(0, Math.PI * 2);
+      members.forEach((v, i) => {
+        const a = start + i * Math.PI * 2 / members.length;
+        let goal = cellAt(c.x + Math.cos(a) * 46, c.y + Math.sin(a) * 34);
+        if (!grid[goal]) goal = nearestCell(c.x, c.y);
+        Object.assign(v, { group: g, mode: 'group', path: findPath(v, goal), hops: 0 });
+      });
+      groups.push(g);
+    }
+
+    function face(v, x, y) {
+      const dx = x - v.x, dy = y - v.y;
+      v.dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+    }
+
+    function step(v, dt) {
+      const t = v.path[0];
+      const dx = t.x - v.x, dy = t.y - v.y, d = Math.hypot(dx, dy), move = v.speed * dt;
+      face(v, t.x, t.y);
+      v.anim += dt * 5;
+      if (d <= move) { v.x = t.x; v.y = t.y; v.path.shift(); }
+      else { v.x += dx / d * move; v.y += dy / d * move; }
+    }
+
+    function update(dt) {
+      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (!state.collisionMask || !state.currentMapImg) return;
+      if (mask !== state.collisionMask) build();
+      dt = Math.min(dt, 0.1);
+
+      groupTimer -= dt;
+      if (groupTimer <= 0) { groupTimer = rand(10, 22); if (groups.length < 2) formGroup(); }
+
+      groups = groups.filter(g => {
+        g.time -= dt;
+        g.talk -= dt;
+        const here = g.members.filter(v => !v.path.length);
+        if (g.talk <= 0 && here.length > 1) {
+          g.talk = rand(1.5, 3);
+          const v = pick(here); v.bubble = pick(CHAT); v.bubbleTime = 1.8;
+        }
+        if (g.time > 0) return true;
+        g.members.forEach(v => { v.group = null; v.mode = 'rest'; v.wait = rand(0, 2); v.path = []; });
+        return false;
+      });
+
+      const me = state.avatar, meX = me.x + 32, meY = me.y + 90;
+      list.forEach(v => {
+        v.bubbleTime -= dt; v.greetCool -= dt;
+        // 내 캐릭터가 다가오면 멈춰 서서 인사
+        if (v.greetCool <= 0 && Math.hypot(meX - v.x, meY - v.y) < 85) {
+          v.greetCool = 20; v.greet = 2.5; v.bubble = '👋'; v.bubbleTime = 2.5;
+        }
+        if (v.greet > 0) { v.greet -= dt; v.anim = 0; face(v, meX, meY); return; }
+
+        if (v.path.length) { step(v, dt); return; }
+        v.anim = 0;
+        if (v.mode === 'group') { face(v, v.group.x, v.group.y); return; }
+        if (v.mode === 'walk' || v.mode === 'loiter') {
+          v.mode = 'rest'; v.wait = v.hops > 0 ? rand(0.4, 1.8) : rand(1, 4);
+          return;
+        }
+        v.wait -= dt;
+        if (v.wait <= 0) decide(v);
+      });
+
+      // 가끔 화면 밖의 한 명을 다른 캐릭터로 바꾼다
+      swapTimer -= dt;
+      if (swapTimer <= 0) {
+        swapTimer = rand(30, 50);
+        const away = list.filter(v => !v.group && Math.hypot(meX - v.x, meY - v.y) > 1300);
+        if (away.length) loadSprite(pick(away), unusedNo());
+      }
+    }
+
+    // 기존 캐릭터와 같은 방식으로 건물 뒤/앞, 분수대 뒤/앞을 나눠 그린다
+    function draw(filterBehind, fountainSort) {
+      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (mask !== state.collisionMask || !state.currentMapImg) return;
+      const mapW = state.currentMapImg.width;
+      list.slice().sort((a, b) => a.y - b.y).forEach(v => {
+        if (!v.frames) return;
+        const x = v.x - 32, y = v.y - 90;
+        if (shouldSkipForFountain(x, y, fountainSort)) return;
+        const behind = !!(state.foregroundMask && state.foregroundMask[Math.floor(v.y) * mapW + Math.floor(v.x)] === 1);
+        if (behind !== filterBehind) return;
+        const moving = v.path.length && !(v.greet > 0);
+        const f = moving ? [1, 2, 3, 2][Math.floor(v.anim) % 4] : 2;
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.beginPath(); ctx.ellipse(v.x, v.y - 2, 20, 8, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.drawImage(v.frames[v.dir + '_' + f], x, y, 64, 96);
+      });
+    }
+
+    function drawBubbles() {
+      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (mask !== state.collisionMask) return;
+      ctx.save();
+      ctx.font = '18px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      list.forEach(v => {
+        if (!v.frames || !(v.bubbleTime > 0)) return;
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.beginPath(); ctx.arc(v.x, v.y - 102, 16, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.fillText(v.bubble, v.x, v.y - 101);
+      });
+      ctx.restore();
+    }
+
+    return { update: update, draw: draw, drawBubbles: drawBubbles, _list: () => list };
+  })();
+
   function updateAIBot(dt) {
     const bot = state.aiBot;
     if (!bot || !bot.active || !bot.waypoints || bot.waypoints.length < 2) return;
@@ -3770,12 +4062,14 @@
     ctx.save(); ctx.translate(-camX, -camY);
 
     // 1. Z-Index 1단계: 건물 벽/전경 뒤에 가려져야 하는 플레이어(뒤에 있는 사람)들을 먼저 그림
+    VILLAGERS.draw(true, 'behind');
     drawOtherPlayers(true, 'behind');
     drawAvatar(true, 'behind');
     drawAIBot(true, 'behind');
     drawAIBot2(true, 'behind');
     drawFountain(true);
     drawCinema(true);
+    VILLAGERS.draw(true, 'front');
     drawOtherPlayers(true, 'front');
     drawAvatar(true, 'front');
     drawAIBot(true, 'front');
@@ -3787,12 +4081,14 @@
     }
 
     // 3. Z-Index 3단계: 건물 벽 앞(도로 등)에 서 있는 플레이어들을 최종 렌더링
+    VILLAGERS.draw(false, 'behind');
     drawOtherPlayers(false, 'behind');
     drawAvatar(false, 'behind');
     drawAIBot(false, 'behind');
     drawAIBot2(false, 'behind');
     drawFountain(false);
     drawCinema(false);
+    VILLAGERS.draw(false, 'front');
     drawOtherPlayers(false, 'front');
     drawAvatar(false, 'front');
     drawAIBot(false, 'front');
@@ -3801,6 +4097,7 @@
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
     if (state.avatar.isFiring) drawJangPung(state.avatar.x, state.avatar.y + state.avatar.jumpY, state.avatar.fireDirection, state.avatar.fireType);
+    VILLAGERS.drawBubbles();
     drawMyChatBubble();
 
     // [v11.2] 대화 가능 시 보조 시각 가이드 (연결선) - 방해되지 않도록 매우 흐리게
