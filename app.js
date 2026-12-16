@@ -6562,7 +6562,15 @@
     }
 
     function showTypingBubble() {
-      showBubble(`<div class="avatar-typing-dots"><span></span><span></span><span></span></div>`);
+      // 점 세 개는 요소로 직접 만든다(showBubble은 글자만 표시)
+      const bubble = document.getElementById('avatar-speech-bubble');
+      if (!bubble) return;
+      const dots = document.createElement('div');
+      dots.className = 'avatar-typing-dots';
+      for (let i = 0; i < 3; i++) dots.appendChild(document.createElement('span'));
+      bubble.textContent = '';
+      bubble.appendChild(dots);
+      bubble.classList.add('show');
     }
 
     function fetchAndShowMessage(sectionId, menuName) {
