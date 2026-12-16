@@ -3449,28 +3449,45 @@
 
   // [신규] AI봇 순찰 이동 및 플레이어 접근 감지 엔진
   /* ════════════════════════════════════════════════════════════
-     [마을 주민 모듈] 야외 마을(1층 지도, 울타리 아래)을 돌아다니는 캐릭터
+     [마을 주민 모듈] 1층 지도의 등대의집 안과 마을을 돌아다니는 캐릭터
      - 이름 없이 villagers/번호/ 그림만 사용 (네임택·접속기록·Firebase 동기화 없음)
      - 움직임은 각 접속자 화면에서만 계산
      - 행동: 산책(walk) · 서성이기(loiter) · 쉬기(rest) · 모여서 이야기(group) · 인사
   ════════════════════════════════════════════════════════════ */
   const VILLAGERS = (function () {
-    const TOTAL = 33;          // villagers 폴더의 캐릭터 수
-    const COUNT = 15;          // 동시에 다니는 인원
+    const TOTAL = 35;          // villagers 폴더의 캐릭터 수(전원이 동시에 다닌다)
     const CELL = 24;           // 길찾기 격자 크기(px)
-    const TOP = 1110;          // 이 높이 아래(발 위치)만 마을
+    const TOP = 1110;          // 이 높이 아래(발 위치)가 마을
+    // 등대의집 건물 안쪽 영역(지도 좌표)
+    const HOUSE = [[1278, 329], [1606, 329], [1606, 184], [1752, 184], [1752, 84], [2295, 84], [2295, 138], [2540, 138], [2975, 673], [2975, 915], [1278, 915]];
+    // 구역별 정원: 안(서쪽 복도·로비·동쪽) + 따로 막힌 방 + 마을 6구역 → 골고루 분산
+    const ZONES = [
+      { n: 4, inside: true, x0: 0, x1: 1850 }, { n: 5, inside: true, x0: 1850, x1: 2330 }, { n: 4, inside: true, x0: 2330, x1: 3600 },
+      { n: 2, room: true },
+      { n: 4, x0: 0, x1: 1200, y0: TOP, y1: 1750 }, { n: 3, x0: 1200, x1: 2400, y0: TOP, y1: 1750 }, { n: 4, x0: 2400, x1: 3600, y0: TOP, y1: 1750 },
+      { n: 3, x0: 0, x1: 1200, y0: 1750, y1: 2400 }, { n: 3, x0: 1200, x1: 2400, y0: 1750, y1: 2400 }, { n: 3, x0: 2400, x1: 3600, y0: 1750, y1: 2400 }
+    ];
     const BASE = location.hostname.indexOf('google') >= 0 ? 'https://light4u.kr/villagers/' : 'villagers/';
-    // 모이는 장소(지도 좌표, 발 위치): 분수대 주변·길목·대문 앞·게시판·도서관 앞
-    const SPOTS = [[1900, 1930], [2260, 1950], [1930, 1550], [2150, 1160], [1850, 2160], [2900, 1560], [800, 1600]];
+    // 모이는 장소(지도 좌표, 발 위치): 분수대 주변·길목·대문 앞·게시판·도서관 앞 / 건물 안 로비·식당 통로·회의실
+    const SPOTS = [[1900, 1930], [2260, 1950], [1930, 1550], [2150, 1160], [1850, 2160], [2900, 1560], [800, 1600], [1970, 660], [2100, 560], [2540, 860]];
     const CHAT = ['😊', '💬', '🎵', '👍', '☕', '❄️', '😄'];
 
     let list = [], groups = [], cells = [], grid = null, cols = 0, rows = 0, mask = null;
-    let groupTimer = 3, swapTimer = 40;
+    let groupTimer = 3;
 
     const rand = (a, b) => a + Math.random() * (b - a);
     const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 
-    // 충돌 지도에서 걸을 수 있는 칸을 만들고, 서로 이어진 가장 넓은 구역만 남긴다(건물 안 고립 공간 제외)
+    function inHouse(x, y) {
+      let r = false;
+      for (let i = 0, j = HOUSE.length - 1; i < HOUSE.length; j = i++) {
+        const a = HOUSE[i], b = HOUSE[j];
+        if ((a[1] > y) !== (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0]) r = !r;
+      }
+      return r;
+    }
+
+    // 충돌 지도에서 걸을 수 있는 칸을 만들고, 이어진 구역별로 나눈 뒤 ZONES별 목적지 후보를 모은다
     function buildGrid() {
       const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
       cols = Math.floor(mw / CELL); rows = Math.floor(mh / CELL);
@@ -3478,29 +3495,44 @@
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const cx = c * CELL + CELL / 2, cy = r * CELL + CELL / 2;
-          if (cy < TOP || cy > mh - 20 || cx < 30 || cx > mw - 30) continue;
+          if (cy < 80 || cy > mh - 20 || cx < 30 || cx > mw - 30) continue;
+          const house = inHouse(cx, cy), ax = house ? 12 : 18, ay = house ? 9 : 14;
           let ok = true;
-          for (let y = cy - 14; ok && y <= cy + 14; y += 7) {
-            for (let x = cx - 18; x <= cx + 18; x += 6) {
-              if (mask[Math.floor(y) * mw + Math.floor(x)] === 1) { ok = false; break; }
+          for (let y = cy - ay; ok && y <= cy + ay; y += 3) {
+            for (let x = cx - ax; x <= cx + ax; x += 3) {
+              if (mask[y * mw + x] === 1) { ok = false; break; }
             }
           }
           if (ok) free[r * cols + c] = 1;
         }
       }
-      const seen = new Uint8Array(cols * rows);
-      let best = [];
+      const seen = new Uint8Array(cols * rows), comps = [];
       for (let i = 0; i < free.length; i++) {
         if (!free[i] || seen[i]) continue;
         const comp = [i]; seen[i] = 1;
         for (let h = 0; h < comp.length; h++) {
           neighbors(comp[h]).forEach(n => { if (free[n] && !seen[n]) { seen[n] = 1; comp.push(n); } });
         }
-        if (comp.length > best.length) best = comp;
+        comps.push(comp);
       }
+      comps.sort((a, b) => b.length - a.length);
+      const main = comps[0] || [];
+      // 건물 안에만 있는, 따로 막힌 방 중 가장 넓은 곳
+      const room = comps.slice(1).find(q => q.length > 30 && q.every(i => inHouse(center(i).x, center(i).y))) || [];
       grid = new Uint8Array(cols * rows);
-      best.forEach(i => grid[i] = 1);
-      cells = best;
+      main.forEach(i => grid[i] = 1);
+      room.forEach(i => grid[i] = 1);
+      cells = main;
+
+      const hidden = p => !!(state.foregroundMask && state.foregroundMask[Math.floor(p.y) * mw + Math.floor(p.x)] === 1);
+      ZONES.forEach(z => {
+        z.cells = z.room ? room : main.filter(i => {
+          const p = center(i);
+          if (p.x < z.x0 || p.x >= z.x1 || hidden(p)) return false; // 건물 뒤에 가려지는 곳은 목적지에서 제외
+          return z.inside ? inHouse(p.x, p.y) : (p.y >= z.y0 && p.y < z.y1);
+        });
+        if (!z.cells.length) z.cells = main;
+      });
     }
 
     function neighbors(i) {
@@ -3525,12 +3557,13 @@
       return best;
     }
 
-    function randomCellNear(x, y, min, max) {
+    function randomCellNear(v, min, max) {
+      const pool = v.zone.cells;
       for (let k = 0; k < 40; k++) {
-        const i = pick(cells), p = center(i), d = Math.hypot(p.x - x, p.y - y);
+        const i = pick(pool), p = center(i), d = Math.hypot(p.x - v.x, p.y - v.y);
         if (d >= min && d <= max) return i;
       }
-      return pick(cells);
+      return pick(pool);
     }
 
     function lineClear(a, b) {
@@ -3575,15 +3608,15 @@
       }));
     }
 
-    function unusedNo() {
-      const used = list.map(v => v.no), pool = [];
-      for (let n = 1; n <= TOTAL; n++) if (used.indexOf(n) < 0) pool.push(n);
-      return pick(pool);
-    }
-
     function place(v) {
-      const p = center(pick(cells));
-      Object.assign(v, { x: p.x, y: p.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
+      // 구역 안에서 이미 자리 잡은 사람과 가장 먼 곳을 골라 뭉치지 않게 한다
+      let best = null, bd = -1;
+      for (let k = 0; k < 12; k++) {
+        const p = center(pick(v.zone.cells));
+        const d = list.reduce((m, o) => Math.min(m, Math.hypot(o.x - p.x, o.y - p.y)), 1e9);
+        if (d > bd) { bd = d; best = p; }
+      }
+      Object.assign(v, { x: best.x, y: best.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
     }
 
     function build() {
@@ -3591,24 +3624,33 @@
       buildGrid();
       groups = []; list = [];
       if (!cells.length) return;
-      for (let i = 0; i < COUNT; i++) {
-        const v = {};
-        place(v);
-        loadSprite(v, unusedNo());
-        list.push(v);
-      }
+      // 캐릭터 순서를 섞어 매번 다른 구역에 배치
+      const order = Array.from({ length: TOTAL }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
+      ZONES.forEach(z => {
+        for (let i = 0; i < z.n && order.length; i++) {
+          const v = { zone: z };
+          place(v);
+          loadSprite(v, order.pop());
+          list.push(v);
+        }
+      });
     }
 
     // 다음 할 일 정하기
     function decide(v) {
       const r = Math.random();
+      // 가끔 다른 사람과 구역을 맞바꿔 멀리 이동(구역별 인원은 유지)
+      if (!v.zone.room && Math.random() < 0.06) {
+        const o = pick(list);
+        if (!o.zone.room && !o.group) { const z = v.zone; v.zone = o.zone; o.zone = z; }
+      }
       if (v.hops > 0 || r < 0.25) {          // 서성이기: 근처를 짧게 오가기
         v.hops = v.hops > 0 ? v.hops - 1 : Math.floor(rand(2, 5));
         v.mode = 'loiter';
-        v.path = findPath(v, randomCellNear(v.x, v.y, 24, 90));
+        v.path = findPath(v, randomCellNear(v, 24, 90));
       } else if (r < 0.8) {                  // 산책
         v.mode = 'walk';
-        v.path = findPath(v, randomCellNear(v.x, v.y, 200, 800));
+        v.path = findPath(v, randomCellNear(v, 120, 900));
       } else {                               // 쉬기
         v.mode = 'rest';
         v.wait = rand(3, 8);
@@ -3619,10 +3661,11 @@
     // 2~4명을 한 장소에 둥글게 모은다
     function formGroup() {
       const spots = SPOTS.filter(s => !groups.some(g => g.spot === s));
-      const free = list.filter(v => !v.group);
-      if (!spots.length || free.length < 2) return;
+      if (!spots.length) return;
       const spot = pick(spots);
       const c = center(nearestCell(spot[0], spot[1]));
+      const free = list.filter(v => !v.group && !v.zone.room && Math.hypot(v.x - c.x, v.y - c.y) < 900);
+      if (free.length < 2) return;
       free.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
       const members = free.slice(0, Math.min(free.length, Math.floor(rand(2, 5))));
       const g = { spot: spot, x: c.x, y: c.y, time: rand(14, 24), members: members, talk: 1 };
@@ -3658,7 +3701,7 @@
       dt = Math.min(dt, 0.1);
 
       groupTimer -= dt;
-      if (groupTimer <= 0) { groupTimer = rand(10, 22); if (groups.length < 2) formGroup(); }
+      if (groupTimer <= 0) { groupTimer = rand(6, 14); if (groups.length < 4) formGroup(); }
 
       groups = groups.filter(g => {
         g.time -= dt;
@@ -3692,14 +3735,6 @@
         v.wait -= dt;
         if (v.wait <= 0) decide(v);
       });
-
-      // 가끔 화면 밖의 한 명을 다른 캐릭터로 바꾼다
-      swapTimer -= dt;
-      if (swapTimer <= 0) {
-        swapTimer = rand(30, 50);
-        const away = list.filter(v => !v.group && Math.hypot(meX - v.x, meY - v.y) > 1300);
-        if (away.length) loadSprite(pick(away), unusedNo());
-      }
     }
 
     // 기존 캐릭터와 같은 방식으로 건물 뒤/앞, 분수대 뒤/앞을 나눠 그린다
