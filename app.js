@@ -3620,10 +3620,24 @@
       Object.assign(v, { x: best.x, y: best.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
     }
 
-    // MapConfig 탭 J2 인원(1~35)을 구역별 정원 비율대로 나눈다. 값이 없으면 전원
-    function zoneQuotas() {
+    // 시간대별 인원(한국 시각): [시작 시, 끝 시, 최소, 최대]. 표에 없는 09~18시는 지정 인원 전체
+    const HOURS = [[0, 5, 0, 0], [5, 6, 2, 3], [6, 9, 4, 7], [18, 22, 4, 7], [22, 24, 2, 3]];
+    let period = null;
+    function currentPeriod() {
+      const h = (new Date().getUTCHours() + 9) % 24;
+      return HOURS.find(p => h >= p[0] && h < p[1]) || null;
+    }
+
+    // 지금 다닐 인원: MapConfig 탭 J2(1~35, 없으면 전원)를 상한으로 시간대 범위에서 무작위
+    function villagerCount() {
       const n = Math.floor(Number(state.villagerCount));
-      const count = n >= 1 && n <= TOTAL ? n : TOTAL;
+      const max = n >= 1 && n <= TOTAL ? n : TOTAL;
+      return period ? Math.min(max, Math.floor(rand(period[2], period[3] + 1))) : max;
+    }
+
+    // 인원을 구역별 정원 비율대로 나눈다
+    function zoneQuotas() {
+      const count = villagerCount();
       const q = ZONES.map(z => Math.floor(z.n * count / TOTAL));
       let left = count - q.reduce((a, b) => a + b, 0);
       ZONES.map((z, i) => ({ i: i, rest: (z.n * count) % TOTAL, tie: Math.random() }))
@@ -3634,6 +3648,7 @@
 
     function build() {
       mask = state.collisionMask;
+      period = currentPeriod();
       buildGrid();
       groups = []; list = [];
       if (!cells.length) return;
@@ -3711,7 +3726,7 @@
     function update(dt) {
       if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
       if (!state.collisionMask || !state.currentMapImg) return;
-      if (mask !== state.collisionMask) build();
+      if (mask !== state.collisionMask || period !== currentPeriod()) build(); // 시간대가 바뀌면 인원 다시 정하기
       dt = Math.min(dt, 0.1);
 
       groupTimer -= dt;
