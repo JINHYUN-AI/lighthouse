@@ -3565,6 +3565,7 @@
 
     function loadSprite(v, no) {
       v.no = no; v.frames = null;
+      v.speed = 35 + (no * 13 % TOTAL) / (TOTAL - 1) * 80; // 캐릭터마다 고유한 걸음 속도(35~115)
       const frames = {};
       let left = 12;
       ['up', 'down', 'left', 'right'].forEach(d => [1, 2, 3].forEach(f => {
@@ -3591,7 +3592,7 @@
       groups = []; list = [];
       if (!cells.length) return;
       for (let i = 0; i < COUNT; i++) {
-        const v = { speed: rand(55, 95) };
+        const v = {};
         place(v);
         loadSprite(v, unusedNo());
         list.push(v);
@@ -3642,9 +3643,10 @@
 
     function step(v, dt) {
       const t = v.path[0];
-      const dx = t.x - v.x, dy = t.y - v.y, d = Math.hypot(dx, dy), move = v.speed * dt;
+      const pace = v.speed * (v.mode === 'loiter' ? 0.65 : 1); // 서성일 때는 더 천천히
+      const dx = t.x - v.x, dy = t.y - v.y, d = Math.hypot(dx, dy), move = pace * dt;
       face(v, t.x, t.y);
-      v.anim += dt * 5;
+      v.anim += dt * pace / 15; // 걸음 박자도 속도에 맞춤
       if (d <= move) { v.x = t.x; v.y = t.y; v.path.shift(); }
       else { v.x += dx / d * move; v.y += dy / d * move; }
     }
@@ -3736,7 +3738,22 @@
       ctx.restore();
     }
 
-    return { update: update, draw: draw, drawBubbles: drawBubbles, _list: () => list };
+    // 네비게이션 지도에 초록색 점으로 표시
+    function drawMini(m, offsetX, offsetY, scale) {
+      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (mask !== state.collisionMask) return;
+      m.fillStyle = '#22c55e';
+      m.strokeStyle = '#ffffff';
+      m.lineWidth = 1;
+      list.forEach(v => {
+        m.beginPath();
+        m.arc(offsetX + v.x * scale, offsetY + (v.y - 42) * scale, 3, 0, Math.PI * 2);
+        m.fill();
+        m.stroke();
+      });
+    }
+
+    return { update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
   })();
 
   function updateAIBot(dt) {
@@ -4159,6 +4176,8 @@
     mCtx.globalAlpha = 0.6;
     mCtx.drawImage(state.currentMapImg, offsetX, offsetY, mWidth, mHeight);
     mCtx.globalAlpha = 1.0;
+
+    VILLAGERS.drawMini(mCtx, offsetX, offsetY, scale); // [마을 주민] 초록색 점
 
     // 2. 다른 플레이어들 위치 표기 (파란색 점)
     if (state.otherPlayers) {
