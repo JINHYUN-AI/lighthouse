@@ -4565,6 +4565,88 @@
     const LAMPS = [[258, 192], [554, 128], [768, 168], [902, 300], [276, 360], [60, 416], [866, 550], [126, 800], [696, 810], [2978, 396], [2962, 620], [3052, 794], [3374, 732], [3410, 896], [2438, 900], [2732, 904], [3090, 894], [490, 1020], [866, 1024], [1444, 1026], [766, 1160], [1416, 1160], [2376, 1204], [3414, 1236], [62, 1388], [346, 1430], [658, 1436], [618, 1518], [1032, 1404], [1214, 1408], [1344, 1534], [2254, 1344], [2472, 1524], [3266, 1410], [2620, 1740], [2806, 1676], [1404, 1960], [1604, 1950], [2166, 2018], [3112, 1814], [3506, 2026], [236, 2236], [772, 2304]];
     // 노점·출입문의 넓은 온기 [x, y, 반지름]
     const WARM = [[2140, 1650, 150], [2300, 1740, 150], [2496, 1830, 130], [1620, 1640, 120], [1126, 1440, 130], [1616, 1440, 140], [2980, 1380, 140]];
+    // [겨울왕국 불빛] 지도 4000x2667 기준 좌표(지도 크기가 다르면 비율로 맞춤)
+    const W_LAMPS = [[1769, 67], [2246, 65], [1213, 1283], [1183, 1330], [1248, 1332], [2785, 1232], [2745, 1280], [2812, 1283],
+      [1940, 1660], [1912, 1710], [1983, 1712], [1742, 1920], [167, 1879], [965, 2322]]; // 가로등 갓
+    const W_ARCH = [[2099, 352], [1875, 373], [1854, 379], [1966, 385], [2181, 392], [2272, 397], [2186, 404], [1796, 403], [2207, 409], [1779, 412]]; // 아치 전구
+    const W_STALL = [[3160, 1595, 1], [2948, 1626, 1], [3066, 1623, 0], [3057, 1641, 0], [2993, 1651, 1], [3031, 1653, 1], [2881, 1659, 0], [2941, 1670, 0], [2862, 1676, 0], [2887, 1682, 0], [2945, 1702, 1], [2864, 1697, 0], [2873, 1703, 0], [2827, 1715, 0], [2814, 1755, 0], [2869, 1774, 0], [2669, 1783, 0], [2841, 1790, 0], [2732, 1791, 0], [2671, 1798, 0], [2828, 1794, 0], [2670, 1806, 0], [2636, 1813, 0], [2736, 1822, 1], [2606, 1843, 0], [2642, 1842, 0], [2531, 1845, 0], [2541, 1848, 0], [2558, 1857, 0], [2617, 1914, 0], [2488, 1988, 0], [2461, 1987, 0], [2471, 1994, 0]]; // 노점 전구(1=가게 안 불빛)
+    const W_TREE = [[1966, 2095], [1982, 2107], [1994, 2116], [2034, 2115], [2007, 2120], [1938, 2146], [2062, 2153], [1951, 2169], [2058, 2169], [2051, 2185], [1974, 2190], [2007, 2204], [2042, 2198], [2033, 2203], [1931, 2223], [1905, 2221], [1991, 2229], [2092, 2230], [1956, 2240], [1927, 2239], [2089, 2254], [1978, 2257], [1990, 2264], [2086, 2263], [2007, 2271], [2078, 2273], [2094, 2272], [2027, 2277], [2106, 2273], [2061, 2279], [1901, 2296]]; // 트리 전구
+    const W_STAR = [1998, 2013], W_TREE_C = [2000, 2190];
+    const TREE_COLORS = ['255, 215, 120', '255, 90, 90', '120, 255, 150', '120, 180, 255', '255, 160, 230'];
+    const sprites = {};
+    // 색 있는 빛 방울(가운데 흰빛 → 색 → 투명)
+    function dot(rgb) {
+      if (sprites[rgb]) return sprites[rgb];
+      const c = document.createElement('canvas'); c.width = c.height = 64;
+      const g = c.getContext('2d'), r = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      r.addColorStop(0, 'rgba(255, 255, 255, 1)'); r.addColorStop(0.18, 'rgba(' + rgb + ', 0.95)');
+      r.addColorStop(0.5, 'rgba(' + rgb + ', 0.28)'); r.addColorStop(1, 'rgba(' + rgb + ', 0)');
+      g.fillStyle = r; g.fillRect(0, 0, 64, 64);
+      return (sprites[rgb] = c);
+    }
+    // 눈 위에서도 보이도록 덧칠하는 따뜻한 빛 번짐
+    function halo() {
+      if (sprites.halo) return sprites.halo;
+      const c = document.createElement('canvas'); c.width = c.height = 128;
+      const g = c.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      r.addColorStop(0, 'rgba(255, 196, 90, 0.85)'); r.addColorStop(0.4, 'rgba(255, 170, 60, 0.35)'); r.addColorStop(1, 'rgba(255, 160, 50, 0)');
+      g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+      return (sprites.halo = c);
+    }
+    const rnd = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }; // 자리마다 고정된 난수
+
+    function winterLights(camX, camY, vW, vH) {
+      const m = state.currentMapImg;
+      if (!m) return;
+      const k = m.width / 4000, t = performance.now() / 1000;
+      const seen = (x, y, r) => x + r > camX && x - r < camX + vW && y + r > camY && y - r < camY + vH;
+      const put = (img, x, y, r, a) => { x *= k; y *= k; r *= k; if (!seen(x, y, r) || a <= 0) return; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(img, x - r, y - r, r * 2, r * 2); };
+      const kst = new Date(Date.now() + 9 * 3600000).getUTCHours(), night = kst >= 18 || kst < 6;
+      ctx.save();
+      // 밤(18~06시)에는 겨울왕국에 푸른 저녁빛을 깔아 불빛이 더 돋보이게
+      if (night) { ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(18, 32, 78, 0.34)'; ctx.fillRect(camX, camY, vW, vH); }
+      // ① 빛 번짐(덧칠): 흰 눈 위에서도 노랗게 번져 보인다
+      const h = halo(), boost = night ? 1.35 : 1;
+      ctx.globalCompositeOperation = 'source-over';
+      W_LAMPS.forEach((p, i) => put(h, p[0], p[1], 120, (0.30 + 0.05 * Math.sin(t * 2.1 + i)) * boost));
+      W_STALL.forEach((p, i) => { if (p[2]) put(h, p[0], p[1], 90, (0.22 + 0.04 * Math.sin(t * 1.7 + i)) * boost); });
+      put(h, W_TREE_C[0], W_TREE_C[1], 230, (0.22 + 0.04 * Math.sin(t * 1.3)) * boost);
+      put(h, W_STAR[0], W_STAR[1], 130, (0.40 + 0.1 * Math.sin(t * 3)) * boost);
+      // ② 밝은 심지(더하기 합성): 반짝임
+      ctx.globalCompositeOperation = 'lighter';
+      const warm = dot('255, 200, 110');
+      W_LAMPS.forEach((p, i) => put(warm, p[0], p[1], 48, 0.75 + 0.12 * Math.sin(t * 2.3 + i * 1.7) + 0.05 * Math.sin(t * 11 + i)));
+      W_ARCH.forEach((p, i) => put(warm, p[0], p[1], 20, 0.45 + 0.45 * Math.sin(t * 3.2 + i * 1.9)));
+      W_STALL.forEach((p, i) => put(warm, p[0], p[1], p[2] ? 40 : 18, p[2] ? 0.55 + 0.1 * Math.sin(t * 1.9 + i) : 0.4 + 0.45 * Math.sin(t * 2.8 + i * 2.3)));
+      // 트리 전구: 색이 천천히 바뀌며 깜빡인다
+      W_TREE.forEach((p, i) => {
+        const col = TREE_COLORS[(i + Math.floor(t * 0.8 + rnd(i) * 5)) % TREE_COLORS.length];
+        put(dot(col), p[0], p[1], 22, 0.55 + 0.45 * Math.sin(t * (2.2 + rnd(i) * 2.5) + i));
+      });
+      // 별: 빛 기둥이 천천히 돌며 빛난다
+      const sx = W_STAR[0] * k, sy = W_STAR[1] * k;
+      if (seen(sx, sy, 200 * k)) {
+        ctx.globalAlpha = 1;
+        ctx.save(); ctx.translate(sx, sy); ctx.rotate(t * 0.35);
+        for (let r = 0; r < 8; r++) {
+          const len = (r % 2 ? 70 : 125) * k * (0.9 + 0.1 * Math.sin(t * 2.6 + r)), w = (r % 2 ? 4 : 6) * k;
+          const g = ctx.createLinearGradient(0, 0, len, 0);
+          g.addColorStop(0, 'rgba(255, 240, 180, 0.75)'); g.addColorStop(1, 'rgba(255, 220, 120, 0)');
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.moveTo(0, -w); ctx.lineTo(len, 0); ctx.lineTo(0, w); ctx.closePath(); ctx.fill();
+          ctx.rotate(Math.PI / 4);
+        }
+        ctx.restore();
+        put(dot('255, 225, 140'), W_STAR[0], W_STAR[1], 60, 0.85 + 0.15 * Math.sin(t * 3.4));
+      }
+      // 트리 주변 반짝이 가루
+      for (let i = 0; i < 18; i++) {
+        const ph = (t * 0.45 + rnd(i + 50)) % 1, a = Math.sin(ph * Math.PI);
+        const x = W_TREE_C[0] + (rnd(i + 10) - 0.5) * 300, y = W_TREE_C[1] + 60 - ph * 260 + (rnd(i + 30) - 0.5) * 120;
+        put(dot(i % 3 ? '255, 235, 170' : '200, 230, 255'), x, y, 9, a * 0.9);
+      }
+      ctx.restore();
+    }
     const SNOW_CODES = [71, 73, 75, 77, 85, 86], HEAVY_SNOW = [73, 75, 86];
     const HEAVY_RAIN = [63, 65, 67, 81, 82, 95, 96, 99];
 
@@ -4607,6 +4689,7 @@
 
     // 지도 좌표계(카메라 이동이 적용된 상태)에서 호출
     function lights(camX, camY, vW, vH) {
+      if (isWinterFloor()) { winterLights(camX, camY, vW, vH); return; } // [겨울왕국] 트리·가로등·전구 빛
       if (!isFloor1() || !state.isNightMap) return;
       const t = performance.now() / 1000, img = glowSprite();
       const seen = (x, y, r) => x + r > camX && x - r < camX + vW && y + r > camY && y - r < camY + vH;
