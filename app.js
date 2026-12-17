@@ -1027,51 +1027,94 @@
     const n = rx.length;
     // 같은 세로줄 조각은 아래에서 위 순서로 쌓였으므로 위→아래 순서로 다시 볼 필요 없음
     // ② 땅에 닿았는지: 조각 맨 아래 근처(위 40px ~ 아래 25px, 좌우 3px)에 충돌 픽셀
+    //    얇은 조각(높이 30px 미만: 울타리 줄·난간 등)은 충돌 픽셀이 바로 밑(3px 안)에 붙어 있을 때만 인정
     const grounded = new Uint8Array(n);
     if (coll) {
       for (let i = 0; i < n; i++) {
         const x0 = Math.max(0, rx[i] - 3), x1 = Math.min(w - 1, rx[i] + 3);
-        const y0 = Math.max(rt[i], rb[i] - 40), y1 = Math.min(h - 1, rb[i] + 25);
+        const thin = rb[i] - rt[i] < 30, y0 = Math.max(rt[i], rb[i] - (thin ? 0 : 40)), y1 = Math.min(h - 1, rb[i] + (thin ? 3 : 25));
         let g = 0;
         for (let y = y0; y <= y1 && !g; y++) { const row = y * w; for (let x = x0; x <= x1; x++) if (coll[row + x] === 1) { g = 1; break; } }
         grounded[i] = g;
       }
     }
-    // ③ 이웃 세로줄에서 세로로 겹치는 조각끼리 같은 물체로 묶기
+    // ③ 가까운 세로줄(3px 안)에서 세로로 겹치는(3px 틈 허용) 조각끼리 같은 물체로 묶기 — 끊어진 잔가지도 한 나무로
     const par = new Int32Array(n); for (let i = 0; i < n; i++) par[i] = i;
     const find = (i) => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
     for (let x = 1; x < w; x++) {
-      for (let a = colStart[x - 1]; a < colStart[x]; a++) {
-        for (let b = colStart[x]; b < colStart[x + 1]; b++) {
-          if (rt[a] <= rb[b] + 1 && rt[b] <= rb[a] + 1) { const ra = find(a), rbb = find(b); if (ra !== rbb) par[ra] = rbb; }
+      for (let dx = 1; dx <= 3 && x - dx >= 0; dx++) {
+        for (let a = colStart[x - dx]; a < colStart[x - dx + 1]; a++) {
+          for (let b = colStart[x]; b < colStart[x + 1]; b++) {
+            if (rt[a] <= rb[b] + 3 && rt[b] <= rb[a] + 3) { const ra = find(a), rbb = find(b); if (ra !== rbb) par[ra] = rbb; }
+          }
         }
       }
     }
     const root = new Int32Array(n); for (let i = 0; i < n; i++) root[i] = find(i);
     // ④ 깊이 정하기
+    // 물체(묶음)별 폭·가장 낮은 밑선·땅 닿은 조각 유무
+    const cMinX = new Int32Array(n).fill(1e9), cMaxX = new Int32Array(n).fill(-1), cBot = new Int32Array(n).fill(-1), cGround = new Uint8Array(n);
+    for (let i = 0; i < n; i++) {
+      const r = root[i];
+      if (rx[i] < cMinX[r]) cMinX[r] = rx[i];
+      if (rx[i] > cMaxX[r]) cMaxX[r] = rx[i];
+      if (rb[i] > cBot[r]) cBot[r] = rb[i];
+      if (grounded[i]) cGround[r] = 1;
+    }
     const LIMIT = 900;
-    const near = (i, dir) => { // 같은 물체에서 세로로 겹치는 가장 가까운 땅 닿은 조각
+    // 같은 물체에서 가장 가까운 땅 닿은 조각. strict: 세로로 겹치는 것만 / 아니면 이 조각보다 아래에 밑선이 있는 것 중 가장 가까운 것
+    const near = (i, dir, strict) => {
+      let miss = 0;
       for (let d = 1; d <= LIMIT; d++) {
         const x = rx[i] + dir * d;
         if (x < 0 || x >= w) return null;
-        let any = false;
+        let any = false, best = -1;
         for (let j = colStart[x]; j < colStart[x + 1]; j++) {
           if (root[j] !== root[i]) continue;
           any = true;
-          if (grounded[j] && rt[j] <= rb[i] && rt[i] <= rb[j]) return { d: d, b: rb[j] };
+          if (!grounded[j]) continue;
+          if (strict) { if (rt[j] <= rb[i] && rt[i] <= rb[j]) return { d: d, b: rb[j] }; }
+          else if (rb[j] >= rb[i] && (best < 0 || rb[j] < best)) best = rb[j];
         }
-        if (!any) return null; // 물체가 끊기면 그만
+        if (best >= 0) return { d: d, b: best };
+        if (!any) { if (++miss > 3) return null; } else miss = 0; // 물체가 끊기면(3px 넘게) 그만
       }
       return null;
     };
+    const Dr = new Int32Array(n);
     for (let i = 0; i < n; i++) {
       let D = rb[i];
-      if (!grounded[i] && coll) {
-        const L = near(i, -1), R = near(i, 1);
-        if (L && R) D = Math.max(D, Math.round(L.b + (R.b - L.b) * L.d / (L.d + R.d)));
-        else if (L || R) D = Math.max(D, (L || R).b);
+      const r = root[i];
+      if (coll && !grounded[i]) {
+        if (cGround[r]) {
+          let L = near(i, -1, true), R = near(i, 1, true);
+          if (!L && !R) { L = near(i, -1, false); R = near(i, 1, false); }
+          if (L && R) D = Math.max(D, Math.round(L.b + (R.b - L.b) * L.d / (L.d + R.d)));
+          else if (L || R) D = Math.max(D, (L || R).b);
+        } else if (cMaxX[r] - cMinX[r] <= 400) {
+          D = cBot[r]; // 충돌 표시가 없는 작은 물체(나무·표지판 등): 가장 낮은 곳을 땅으로 본다
+        }
       }
-      const x = rx[i];
+      Dr[i] = D;
+    }
+    // 땅에 닿은 곳이 없는 조각(그림에서 끊어진 잔가지 등)은 16px 안 다른 물체의 더 깊은 높이를 따른다
+    if (coll) {
+      const R = 16, add = new Int32Array(n);
+      for (let i = 0; i < n; i++) {
+        if (cGround[root[i]]) continue;
+        let best = 0;
+        for (let x = Math.max(0, rx[i] - R); x <= Math.min(w - 1, rx[i] + R); x++) {
+          for (let j = colStart[x]; j < colStart[x + 1]; j++) {
+            if (root[j] === root[i]) continue;
+            if (rt[j] <= rb[i] + R && rt[i] <= rb[j] + R && Dr[j] > best) best = Dr[j];
+          }
+        }
+        add[i] = best;
+      }
+      for (let i = 0; i < n; i++) if (add[i] > Dr[i]) Dr[i] = add[i];
+    }
+    for (let i = 0; i < n; i++) {
+      const x = rx[i], D = Dr[i];
       for (let y = rt[i]; y <= rb[i]; y++) if (fg[y * w + x] === 1) depth[y * w + x] = D;
     }
     return depth;
