@@ -4698,10 +4698,13 @@
      - 위치 동기화와 따로 보낸다(규칙에 칸이 없어도 이동 동기화는 멀쩡하도록)
      - 점수·체력·쓰러짐 없음. 맞으면 머리에 눈이 쌓이고 😆, 몇 초 뒤 털어낸다
      - 🙅 버튼으로 쉬기(snowOff): 쉬는 사람에게는 다른 접속자가 던지지 않는다
+     - 맞으면 제자리에서 두 바퀴 돈다. 모든 화면이 같은 명중을 재현하므로 DB에 따로 보내지 않아도 서로 보인다
      ===================================================================== */
   const SNOW = (function () {
     const RANGE = 380, SPEED = 480, COOL = 0.5, CAP = 3.2;
     let balls = [], puffs = [], cool = 0, btnEl = null, offBtn = null, off = false;
+    const SPIN = 1.2, DIRS = ['down', 'left', 'up', 'right'];
+    const spins = new Map();  // 맞은 대상 → { t: 지난 시간, x, y: 맞은 자리 }
     const caps = new Map();   // 맞은 대상(주민 객체·챗봇 객체·내 아바타·'p:접속자ID') → 남은 시간
     const seen = {};          // 접속자별 마지막으로 본 snowAt
     const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
@@ -4774,11 +4777,18 @@
       share({ snowAt: Date.now(), snowTo: pick.target && pick.target.pid ? pick.target.pid : '', snowX: Math.round(to.x), snowY: Math.round(to.y) });
     }
 
+    function startSpin(key, pos) {
+      if (!spins.has(key)) spins.set(key, { t: 0, x: pos.x, y: pos.y });
+    }
+
     function hit(t) {
       caps.set(t.key, CAP);
+      if (t.v) startSpin(t.key, { x: t.v.x, y: t.v.y });
+      else if (t.b) startSpin(t.key, { x: t.b.x, y: t.b.y });
+      else if (t.pid) startSpin(t.key, { x: 0, y: 0 });
       if (t.v) {
         const v = t.v;
-        v.bubble = '😆'; v.bubbleTime = 2.5; v.greet = Math.max(v.greet || 0, 1.5);
+        v.bubble = '😆'; v.bubbleTime = 2.5; v.greet = Math.max(v.greet || 0, SPIN + 0.4); v.path = [];
         if (Math.random() < 0.4) v.snowBack = 1.2; // 가끔 되받아 던짐
       }
     }
@@ -4819,12 +4829,21 @@
         else if (b.target) { const p = footOf(b.target); if (p) { b.tx = p.x; b.ty = p.y; } }
         if (b.t < b.dur) return true;
         for (let i = 0; i < 10; i++) puffs.push({ x: b.tx, y: b.ty - 40, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, t: 0.45 });
-        if (b.target === 'me') caps.set(me, CAP);
+        if (b.target === 'me') { caps.set(me, CAP); startSpin(me, { x: me.x, y: me.y }); try { GUIDE.cancel(); } catch (e) { } }
         else if (b.target) hit(b.target);
         return false;
       });
       puffs = puffs.filter(p => { p.t -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 400 * dt; return p.t > 0; });
       caps.forEach((t, k) => { t -= dt; if (t <= 0) caps.delete(k); else caps.set(k, t); });
+      spins.forEach((sp, k) => {
+        sp.t += dt;
+        const done = sp.t >= SPIN, dir = done ? 'down' : DIRS[Math.floor(sp.t / (SPIN / 8)) % 4]; // 0.15초마다 한 칸 → 두 바퀴
+        if (k === me) { me.x = sp.x; me.y = sp.y; me.direction = dir; if (done) syncMyPosition(true); }
+        else if (typeof k === 'string') { const p = livePlayer(k.slice(2)); if (p) p.direction = dir; }
+        else if (k.frames) { k.dir = dir; k.path = []; }
+        else { k.x = sp.x; k.y = sp.y; k.direction = dir; if (k.roam) { k.roam.x = sp.x + 32; k.roam.y = sp.y + 90; k.roam.dir = dir; k.roam.path = []; } }
+        if (done) spins.delete(k);
+      });
       VILLAGERS._list().forEach(v => {
         if (!(v.snowBack > 0)) return;
         v.snowBack -= dt;
@@ -4910,7 +4929,7 @@
       });
     }
 
-    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size, off: off }) };
+    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size, spins: spins.size, off: off }) };
   })();
 
   function drawMyChatBubble() {
