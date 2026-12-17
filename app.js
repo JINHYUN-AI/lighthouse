@@ -4474,23 +4474,26 @@
     }
 
     // ① 지도 색 영역(공간 안내)마다 걸어서 갈 수 있는 도착점을 찾는다(처음 열 때 한 번)
+    // 장소 지도(1층영역)와 부스 지도(F키 상호작용 물체)를 함께 훑는다
     function buildPlaces() {
-      const zones = (state.zoneConfigs && (state.zoneConfigs['1'] || state.zoneConfigs[1])) || [];
-      const cm = state.colorMap;
-      if (!cm || !zones.length || !VILLAGERS.nav.ready()) return [];
-      const acc = new Map();
-      for (let y = 4; y < cm.height; y += 8) {
-        for (let x = 4; x < cm.width; x += 8) {
-          const k = (y * cm.width + x) * 4;
-          if (cm.data[k + 3] <= 50) continue;
-          const z = findClosestZone(cm.data[k], cm.data[k + 1], cm.data[k + 2]);
-          if (!z || !z.place) continue;
-          const name = String(z.place).trim();
-          if (STAFF_ONLY.has(name)) continue; // 직원 공간은 방문자 목록에서 뺀다
-          if (!acc.has(name)) acc.set(name, []);
-          acc.get(name).push([x, y]);
+      if (!VILLAGERS.nav.ready()) return [];
+      const acc = new Map(), booths = new Set();
+      const scan = (cm, pick, isBooth) => {
+        if (!cm) return;
+        for (let y = 4; y < cm.height; y += 8) {
+          for (let x = 4; x < cm.width; x += 8) {
+            const k = (y * cm.width + x) * 4;
+            if (cm.data[k + 3] <= 50) continue;
+            const name = pick(cm.data[k], cm.data[k + 1], cm.data[k + 2]);
+            if (!name || STAFF_ONLY.has(name)) continue; // 직원 공간은 방문자 목록에서 뺀다
+            if (!acc.has(name)) acc.set(name, []);
+            acc.get(name).push([x, y]);
+            if (isBooth) booths.add(name);
+          }
         }
-      }
+      };
+      scan(state.colorMap, (r, g, b) => { const z = findClosestZone(r, g, b); return z && z.place ? String(z.place).trim() : ''; }, false);
+      scan(state.objectColorMap, (r, g, b) => { const o = findClosestObject(r, g, b); return o && o.name ? String(o.name).trim() : ''; }, true);
       const out = [];
       acc.forEach((pts, name) => {
         const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length, cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
@@ -4500,10 +4503,17 @@
           const d = (p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy);
           if (d < bd) { bd = d; best = p; }
         });
+        const inside = !!best;
         if (!best) best = VILLAGERS.nav.nearest(cx, cy);
-        if (best) out.push({ name: name, x: best[0], y: best[1] });
+        if (best) out.push({ name: name, x: best[0], y: best[1], booth: booths.has(name), inside: inside });
       });
-      return out.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+      // 같은 곳이 두 지도에 다 있으면(예: 등대AI센터 / 등대 AI센터 입구) 영역 안에 설 수 있는 쪽 하나만 남긴다
+      const flat = n => n.replace(/\s+/g, '');
+      out.filter(p => p.booth).forEach(b => out.filter(p => !p.booth && flat(p.name).indexOf(flat(b.name)) === 0).forEach(z => {
+        out.splice(out.indexOf(b.inside || !z.inside ? z : b), 1);
+      }));
+      // 부스(⭐)를 위에, 그다음 장소를 가나다순으로
+      return out.sort((a, b) => (b.booth - a.booth) || a.name.localeCompare(b.name, 'ko'));
     }
 
     // 목표 지점(발 위치 기준)까지 걷기 시작
@@ -4512,6 +4522,9 @@
       const av = state.avatar;
       const path = VILLAGERS.nav.path(av.x + 32, av.y + 90, tx, ty);
       if (!path || !path.length) { toast('그곳으로 가는 길을 찾지 못했어요.'); return; }
+      // 길 격자 끝점이 목표에서 조금 비켜날 수 있어, 걸을 수 있으면 정확한 목표 지점에서 멈춘다(부스 F키 안내가 뜨도록)
+      const last = path[path.length - 1];
+      if ((last.x !== tx || last.y !== ty) && VILLAGERS.nav.walkable(tx, ty)) path.push({ x: tx, y: ty });
       walk = { path: path, label: label || '', goal: path[path.length - 1] };
       if (state.targetCamOffset) { state.targetCamOffset.x = 0; state.targetCamOffset.y = 0; }
       if (label) toast('📍 ' + label + '(으)로 안내합니다. 방향키를 누르면 멈춰요.');
@@ -4585,7 +4598,7 @@
       places.forEach(p => {
         const b = document.createElement('button');
         b.type = 'button';
-        b.textContent = p.name;
+        b.textContent = (p.booth ? '⭐ ' : '') + p.name;
         b.style.cssText = 'display:block;width:100%;text-align:left;margin:3px 0;padding:9px 12px;border:0;border-radius:9px;background:rgba(255,255,255,.08);color:#fff;font:inherit;cursor:pointer;';
         b.onmouseenter = () => { b.style.background = 'rgba(56,189,248,.35)'; };
         b.onmouseleave = () => { b.style.background = 'rgba(255,255,255,.08)'; };
