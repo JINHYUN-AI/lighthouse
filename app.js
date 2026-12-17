@@ -4761,15 +4761,35 @@
     }
 
     // 던지는 소리: 배경음악 폴더의 "눈 던지는 소리.mp3"(사이트 audio/<파일ID>.mp3). 발자국처럼 내 동작에만 재생
-    const SFX_ID = '1xA9D0lRUAG1p3ccNMctFweUP2gwj7EMf';
-    let sfxPool = null, sfxIdx = 0;
+    // 원본 앞 0.26초는 서서히 커지는 구간이라 누른 뒤 늦게 들린다 → 그 지점부터 바로 재생(짧은 페이드로 '틱' 소리 방지)
+    // Web Audio로 미리 풀어 두어(입장 때) 누르는 즉시 재생, 안 되는 브라우저는 일반 오디오로 대체
+    const SFX_ID = '1xA9D0lRUAG1p3ccNMctFweUP2gwj7EMf', SFX_START = 0.26, SFX_VOL = 0.75;
+    let sfxCtx = null, sfxBuf = null, sfxPool = null, sfxIdx = 0;
+    function sfxPrepare() {
+      try {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC || sfxCtx) return;
+        sfxCtx = new AC();
+        fetch('audio/' + SFX_ID + '.mp3').then(r => r.arrayBuffer())
+          .then(ab => new Promise((ok, no) => sfxCtx.decodeAudioData(ab, ok, no)))
+          .then(buf => { sfxBuf = buf; }).catch(() => { });
+      } catch (e) { sfxCtx = null; }
+    }
     function sfx() {
       try {
-        if (!sfxPool) {
-          sfxPool = [0, 1, 2].map(() => { const a = new Audio('audio/' + SFX_ID + '.mp3'); a.preload = 'auto'; a.volume = 0.7; return a; });
+        if (sfxCtx && sfxBuf) {
+          if (sfxCtx.state === 'suspended') sfxCtx.resume();
+          const src = sfxCtx.createBufferSource(), g = sfxCtx.createGain(), t = sfxCtx.currentTime;
+          g.gain.setValueAtTime(0, t);
+          g.gain.linearRampToValueAtTime(SFX_VOL, t + 0.015);
+          src.buffer = sfxBuf;
+          src.connect(g); g.connect(sfxCtx.destination);
+          src.start(t, SFX_START);
+          return;
         }
+        if (!sfxPool) sfxPool = [0, 1, 2].map(() => { const a = new Audio('audio/' + SFX_ID + '.mp3'); a.preload = 'auto'; a.volume = SFX_VOL; return a; });
         const a = sfxPool[sfxIdx++ % sfxPool.length]; // 연달아 던져도 겹쳐서 들리도록 돌려 쓴다
-        a.currentTime = 0;
+        a.currentTime = SFX_START;
         a.play().catch(() => { });
       } catch (e) { }
     }
@@ -4929,6 +4949,7 @@
     function mount(addBtn) {
       btnEl = addBtn('⛄', '눈덩이 던지기 (S키) · 앞쪽 사람·주민·챗봇에게 날아가요', throwBall);
       btnEl.style.background = 'rgba(186,230,253,.35)';
+      sfxPrepare(); // 던지는 소리 미리 준비
       offBtn = addBtn('🙆', '', () => {
         setOff(!off);
         try { GUIDE.toast(off ? '🙅 눈싸움을 쉬어요. 다른 사람이 나에게 던지지 않아요.' : '⛄ 눈싸움에 다시 참여해요!'); } catch (e) { }
