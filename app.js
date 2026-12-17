@@ -3461,6 +3461,7 @@
     updateAIBot2(dt);
     VILLAGERS.update(dt); // [마을 주민]
     VILLAGERS.welcome(dt); // [안내 챗봇] 첫 입장 마중
+    SNOW.update(dt); // [눈싸움]
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
     // [시네마 극장] 조명 회전 애니메이션 프레임 업데이트
@@ -4666,6 +4667,7 @@
       const place = btn('📍', '장소 바로가기', togglePanel);
       place.style.background = 'rgba(14,165,233,.55)';
       EMOTES.forEach((e, i) => btn(e, '이모티콘 ' + e + ' (숫자키 ' + (i + 1) + ')', () => emote(e)));
+      try { SNOW.mount(btn); } catch (err) { console.warn('[눈싸움] 준비 실패:', err); }
       wrap.appendChild(bar);
 
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
@@ -4687,6 +4689,157 @@
     }
 
     return { mount: mount, goTo: goTo, step: step, cancel: cancel, draw: draw, newsLine: newsLine, setMetaNotices: setMetaNotices, _walk: () => walk, _places: () => places || (places = buildPlaces()) };
+  })();
+
+  /* =====================================================================
+     [눈싸움] 겨울(12~2월) 또는 실제로 눈이 올 때만 ⛄ 버튼(S키)이 생긴다.
+     - 혼자 놀기 방식: 주민·안내 챗봇에게만 던지고 내 화면에서만 보인다(서버 통신 없음)
+     - 점수·체력·쓰러짐 없음. 맞으면 머리에 눈이 쌓이고 😆, 몇 초 뒤 털어낸다
+     - 주민은 가끔 웃으며 되받아 던진다
+     ===================================================================== */
+  const SNOW = (function () {
+    const RANGE = 380, SPEED = 480, COOL = 0.5, CAP = 3.2;
+    let balls = [], puffs = [], cool = 0, btnEl = null;
+    const caps = new Map(); // 맞은 대상 → 남은 시간
+    const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
+
+    function inSeason() {
+      const m = new Date(Date.now() + 9 * 3600000).getUTCMonth() + 1;
+      let snowing = false;
+      try { const k = SKYFX._state().kind; snowing = !!(k && k.type === 'snow'); } catch (e) { }
+      return m === 12 || m <= 2 || snowing;
+    }
+
+    // 발 위치 기준 좌표
+    const footOf = t => t.isVillager ? { x: t.v.x, y: t.v.y } : { x: t.b.x + 32, y: t.b.y + 90 };
+    function targets() {
+      const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, isVillager: true, v: v }));
+      [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
+      return out;
+    }
+
+    // 바라보는 방향 앞쪽(±60도)에서 가장 가까운 대상을 고른다
+    function pickTarget(fx, fy, dir) {
+      const dv = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[dir] || [0, 1];
+      let best = null, bd = RANGE;
+      targets().forEach(t => {
+        const p = footOf(t), dx = p.x - fx, dy = p.y - fy, d = Math.hypot(dx, dy);
+        if (d < 30 || d > bd) return;
+        if ((dx * dv[0] + dy * dv[1]) / d < 0.5) return;
+        bd = d; best = t;
+      });
+      return { target: best, dv: dv };
+    }
+
+    function launch(from, to, target, fromMe) {
+      const d = Math.max(60, Math.hypot(to.x - from.x, to.y - from.y));
+      balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, fromMe: fromMe, t: 0, dur: d / SPEED, arc: 30 + d * 0.18 });
+    }
+
+    function throwBall() {
+      if (!isFloor1() || state.isChatting || cool > 0 || !inSeason()) return;
+      const av = state.avatar;
+      if (!av || av.isGhost) return;
+      cool = COOL;
+      const fx = av.x + 32, fy = av.y + 90, pick = pickTarget(fx, fy, av.direction);
+      const to = pick.target ? footOf(pick.target) : { x: fx + pick.dv[0] * 300, y: fy + pick.dv[1] * 300 };
+      launch({ x: fx, y: fy }, to, pick.target, true);
+    }
+
+    function hit(t) {
+      caps.set(t.key, CAP);
+      if (t.isVillager) {
+        const v = t.v;
+        v.bubble = '😆'; v.bubbleTime = 2.5; v.greet = Math.max(v.greet || 0, 1.5);
+        if (Math.random() < 0.4) v.snowBack = 1.2; // 가끔 되받아 던짐
+      }
+    }
+
+    function update(dt) {
+      if (!isFloor1()) { balls = []; puffs = []; return; }
+      cool -= dt;
+      const meKey = state.avatar;
+      balls = balls.filter(b => {
+        b.t += dt;
+        // 대상이 움직이면 따라간다(맞히기 쉽게)
+        if (b.target === 'me') { b.tx = meKey.x + 32; b.ty = meKey.y + 90; }
+        else if (b.target) { const p = footOf(b.target); b.tx = p.x; b.ty = p.y; }
+        if (b.t < b.dur) return true;
+        for (let i = 0; i < 10; i++) puffs.push({ x: b.tx, y: b.ty - 40, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, t: 0.45 });
+        if (b.target === 'me') caps.set(meKey, CAP);
+        else if (b.target) hit(b.target);
+        return false;
+      });
+      puffs = puffs.filter(p => { p.t -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 400 * dt; return p.t > 0; });
+      caps.forEach((t, k) => { t -= dt; if (t <= 0) caps.delete(k); else caps.set(k, t); });
+      VILLAGERS._list().forEach(v => {
+        if (!(v.snowBack > 0)) return;
+        v.snowBack -= dt;
+        if (v.snowBack <= 0 && Math.hypot(v.x - (meKey.x + 32), v.y - (meKey.y + 90)) < RANGE + 120) {
+          launch({ x: v.x, y: v.y }, { x: meKey.x + 32, y: meKey.y + 90 }, 'me', false);
+        }
+      });
+    }
+
+    function drawCap(x, headY, left) {
+      const a = Math.min(1, left / 0.5);
+      ctx.save();
+      ctx.globalAlpha = a;
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = 'rgba(148,163,184,0.9)';
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.ellipse(x, headY, 17, 7, 0, 0, Math.PI * 2);
+      ctx.arc(x - 7, headY - 4, 7, 0, Math.PI * 2);
+      ctx.arc(x + 6, headY - 5, 8, 0, Math.PI * 2);
+      ctx.arc(x, headY - 10, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 지도 좌표계에서 호출(캐릭터 위, 말풍선 아래)
+    function draw() {
+      if (!isFloor1()) return;
+      caps.forEach((left, k) => {
+        if (k === state.avatar) drawCap(k.x + 32, k.y + 8 + (k.jumpY || 0), left);
+        else if (k.frames) drawCap(k.x, k.y - 82, left);
+        else drawCap(k.x + 32, k.y + 8, left);
+      });
+      balls.forEach(b => {
+        const p = Math.min(1, b.t / b.dur), x = b.sx + (b.tx - b.sx) * p, gy = b.sy + (b.ty - b.sy) * p;
+        const y = gy - 45 - Math.sin(p * Math.PI) * b.arc;
+        ctx.fillStyle = 'rgba(0,0,0,0.18)';
+        ctx.beginPath(); ctx.ellipse(x, gy - 2, 7, 3, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 1.5;
+        ctx.beginPath(); ctx.arc(x, y, 8, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      });
+      ctx.fillStyle = '#ffffff';
+      puffs.forEach(p => { ctx.globalAlpha = Math.max(0, p.t / 0.45); ctx.beginPath(); ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2); ctx.fill(); });
+      ctx.globalAlpha = 1;
+      const me = state.avatar;
+      if (caps.has(me)) {
+        ctx.font = '22px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+        ctx.fillText('😆', me.x + 52, me.y + 22 + (me.jumpY || 0)); // 이름표를 가리지 않게 머리 옆
+      }
+    }
+
+    // 길잡이 버튼 줄에 ⛄ 버튼을 붙인다(겨울에만 보임)
+    function mount(addBtn) {
+      btnEl = addBtn('⛄', '눈덩이 던지기 (S키) · 앞쪽 주민이나 챗봇에게 날아가요', throwBall);
+      btnEl.style.background = 'rgba(186,230,253,.35)';
+      const sync = () => { if (btnEl) btnEl.style.display = inSeason() ? '' : 'none'; };
+      sync(); setInterval(sync, 60000);
+      window.addEventListener('keydown', e => {
+        if (e.code !== 'KeyS' || e.repeat || state.isChatting) return;
+        const tg = e.target && e.target.tagName;
+        if (tg === 'INPUT' || tg === 'TEXTAREA') return;
+        if (document.body.classList.contains('metaverse-active')) throwBall();
+      });
+    }
+
+    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size }) };
   })();
 
   function drawMyChatBubble() {
@@ -4758,6 +4911,7 @@
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
     if (state.avatar.isFiring) drawJangPung(state.avatar.x, state.avatar.y + state.avatar.jumpY, state.avatar.fireDirection, state.avatar.fireType);
+    SNOW.draw(); // [눈싸움] 눈덩이·머리 위 눈
     VILLAGERS.drawBubbles();
     drawMyChatBubble();
 
