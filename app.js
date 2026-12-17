@@ -3339,7 +3339,9 @@
 
     // [중요] 대화 중이거나 불에 타는 중에는 아바타 이동 차단
     if (!state.isChatting && !av.isDissolving) {
-      let baseSpeed = (state.keys['ShiftLeft'] || state.keys['ShiftRight']) ? 480 : 240;
+      const noPass = SNOW.noWallPass(); // [눈싸움 대회] 경기 60초 동안 Shift(빨리 걷기·벽 통과)와 벽 통과 모드 금지
+      const shiftOn = !noPass && (state.keys['ShiftLeft'] || state.keys['ShiftRight']);
+      let baseSpeed = shiftOn ? 480 : 240;
       if (av.canSpeed) baseSpeed *= 1.5;
       let speed = baseSpeed * dt;
       let vx = 0, vy = 0;
@@ -3359,7 +3361,7 @@
       av.vx = vx; av.vy = vy; // 속도 정보 저장 (동기화용)
 
       // 충돌 체크 및 위치 반영
-      const overrideCollision = state.keys['ShiftLeft'] || state.keys['ShiftRight'] || av.isGhost || autoMoved; // 길 안내 경로는 이미 벽을 피함
+      const overrideCollision = shiftOn || (av.isGhost && !noPass) || autoMoved; // 길 안내 경로는 이미 벽을 피함
 
       // [v16.0] 맵 밖으로 튕김 방지 (Bound Check) 및 최종 위치 클램핑
       const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
@@ -4699,6 +4701,10 @@
      - 점수·체력·쓰러짐 없음. 맞으면 머리에 눈이 쌓이고 😆, 몇 초 뒤 털어낸다
      - 🙅 버튼으로 쉬기(snowOff): 쉬는 사람에게는 다른 접속자가 던지지 않는다
      - 맞으면 제자리에서 두 바퀴 돈다. 모든 화면이 같은 명중을 재현하므로 DB에 따로 보내지 않아도 서로 보인다
+     - 눈싸움 대회: admin@light4u.kr에게만 🎮 버튼. 누르면 snowGame{startAt(서버 시각), id}을 기록 →
+       모든 화면이 그 시각 기준으로 10초 카운트다운 → 60초 경기 → 15초 순위. 점수는 각자 players에
+       snowGameId·snowHits(맞힌 수)·snowGot(맞은 수)로 기록, 순위는 접속자만(주민은 던지기만 참여).
+       경기 60초 동안 Shift(빨리 걷기·벽 통과)와 벽 통과 모드 금지
      ===================================================================== */
   const SNOW = (function () {
     const RANGE = 380, SPEED = 480, COOL = 0.5, CAP = 3.2;
@@ -4708,6 +4714,25 @@
     const caps = new Map();   // 맞은 대상(주민 객체·챗봇 객체·내 아바타·'p:접속자ID') → 남은 시간
     const seen = {};          // 접속자별 마지막으로 본 snowAt
     const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
+
+    // ── 눈싸움 대회 상태
+    const ADMIN = 'admin@light4u.kr', CD = 10, PLAY = 60, SHOW = 15;
+    let game = null, skew = 0, listening = false, joinedId = '', myHits = 0, myGot = 0, result = null, dismissed = '';
+    let hud = null, bigNum = null, resEl = null, playBtn = null, villTimer = 2, lastKey = '', syncT = 0;
+    const serverNow = () => Date.now() + skew;
+    const elapsed = () => (serverNow() - game.startAt) / 1000;
+    function phase() {
+      if (!game || typeof game.startAt !== 'number' || !game.id) return '';
+      const t = elapsed();
+      if (t < -30) return '';
+      if (t < CD) return 'count';
+      if (t < CD + PLAY) return 'play';
+      if (t < CD + PLAY + SHOW) return 'result';
+      return '';
+    }
+    const gameOn = () => { const p = phase(); return p === 'count' || p === 'play'; };
+    const playing = () => phase() === 'play';
+    const isAdmin = () => String(state.userEmail || '').trim().toLowerCase() === ADMIN;
 
     function inSeason() {
       const m = new Date(Date.now() + 9 * 3600000).getUTCMonth() + 1;
@@ -4719,7 +4744,7 @@
     // 같은 층에 실제로 보이는 다른 접속자
     function livePlayer(id) {
       const p = state.otherPlayers && state.otherPlayers[id];
-      if (!p || id === state.mySessionId || p.floor !== state.currentFloor || p.isGhost) return null;
+      if (!p || id === state.mySessionId || p.floor !== state.currentFloor) return null;
       if (!p.lastUpdate || p.x === undefined || p.y === undefined) return null;
       return p;
     }
@@ -4733,9 +4758,9 @@
     function targets() {
       const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v }));
       [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
-      if (!off) Object.keys(state.otherPlayers || {}).forEach(id => {
+      if (!off || gameOn()) Object.keys(state.otherPlayers || {}).forEach(id => {
         const p = livePlayer(id);
-        if (p && !p.snowOff) out.push({ key: 'p:' + id, pid: id });
+        if (p && (!p.snowOff || gameOn())) out.push({ key: 'p:' + id, pid: id });
       });
       return out;
     }
@@ -4743,21 +4768,24 @@
     // 바라보는 방향 앞쪽(±60도)에서 가장 가까운 대상을 고른다
     function pickTarget(fx, fy, dir) {
       const dv = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[dir] || [0, 1];
-      let best = null, bd = RANGE;
+      let best = null, bd = RANGE, bestP = null, bdP = RANGE;
       targets().forEach(t => {
         const p = footOf(t);
         if (!p) return;
         const dx = p.x - fx, dy = p.y - fy, d = Math.hypot(dx, dy);
-        if (d < 30 || d > bd) return;
+        if (d < 30) return;
         if ((dx * dv[0] + dy * dv[1]) / d < 0.5) return;
-        bd = d; best = t;
+        if (d <= bd) { bd = d; best = t; }
+        if (t.pid && d <= bdP) { bdP = d; bestP = t; }
       });
-      return { target: best, dv: dv };
+      return { target: (playing() && bestP) ? bestP : best, dv: dv }; // 경기 중에는 사람을 먼저 겨냥
     }
 
-    function launch(from, to, target) {
+    function launch(from, to, target, meta) {
       const d = Math.max(60, Math.hypot(to.x - from.x, to.y - from.y));
-      balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, t: 0, dur: d / SPEED, arc: 30 + d * 0.18 });
+      meta = meta || {};
+      balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, t: 0, dur: d / SPEED, arc: 30 + d * 0.18,
+        fromMe: !!meta.fromMe, fromPlayer: !!meta.fromPlayer, gid: playing() ? joinedId : '' });
     }
 
     // 던지는 소리: 배경음악 폴더의 "눈 던지는 소리.mp3"(사이트 audio/<파일ID>.mp3). 발자국처럼 내 동작에만 재생
@@ -4800,13 +4828,13 @@
     }
 
     function throwBall() {
-      if (!isFloor1() || state.isChatting || cool > 0 || !inSeason()) return;
+      if (!isFloor1() || state.isChatting || cool > 0 || !(inSeason() || gameOn())) return;
       const av = state.avatar;
-      if (!av || av.isGhost) return;
+      if (!av) return;
       cool = COOL;
       const fx = av.x + 32, fy = av.y + 90, pick = pickTarget(fx, fy, av.direction);
       const to = pick.target ? footOf(pick.target) : { x: fx + pick.dv[0] * 300, y: fy + pick.dv[1] * 300 };
-      launch({ x: fx, y: fy }, to, pick.target);
+      launch({ x: fx, y: fy }, to, pick.target, { fromMe: true });
       sfx();
       // 다른 접속자 화면에도 보이도록 알린다(주민은 사람마다 화면이 달라 떨어질 자리만 보낸다)
       share({ snowAt: Date.now(), snowTo: pick.target && pick.target.pid ? pick.target.pid : '', snowX: Math.round(to.x), snowY: Math.round(to.y) });
@@ -4840,7 +4868,7 @@
         const from = { x: p.x + 32, y: p.y + 90 };
         let target = null, to = { x: Number(p.snowX) || from.x, y: Number(p.snowY) || from.y };
         if (p.snowTo && p.snowTo === state.mySessionId) {
-          if (off) return;
+          if (off && !gameOn()) return;
           target = 'me';
           to = { x: state.avatar.x + 32, y: state.avatar.y + 90 };
           if (typeof GUIDE !== 'undefined' && p.name) { try { GUIDE.toast('⛄ ' + p.name + '님이 눈덩이를 던졌어요!'); } catch (e) { } }
@@ -4848,11 +4876,12 @@
           target = { key: 'p:' + p.snowTo, pid: p.snowTo };
           to = footOf(target);
         }
-        launch(from, to, target);
+        launch(from, to, target, { fromPlayer: true });
       });
     }
 
     function update(dt) {
+      tick(dt);
       if (!isFloor1()) { balls = []; puffs = []; return; }
       cool -= dt;
       receive();
@@ -4864,8 +4893,14 @@
         else if (b.target) { const p = footOf(b.target); if (p) { b.tx = p.x; b.ty = p.y; } }
         if (b.t < b.dur) return true;
         for (let i = 0; i < 10; i++) puffs.push({ x: b.tx, y: b.ty - 40, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, t: 0.45 });
-        if (b.target === 'me') { caps.set(me, CAP); startSpin(me, { x: me.x, y: me.y }); try { GUIDE.cancel(); } catch (e) { } }
-        else if (b.target) hit(b.target);
+        const counts = b.gid && b.gid === joinedId && playing(); // 경기 시간 안에 던지고 맞은 것만 센다
+        if (b.target === 'me') {
+          caps.set(me, CAP); startSpin(me, { x: me.x, y: me.y }); try { GUIDE.cancel(); } catch (e) { }
+          if (counts && b.fromPlayer) { myGot++; share({ snowGameId: joinedId, snowGot: myGot }); }
+        } else if (b.target) {
+          hit(b.target);
+          if (counts && b.fromMe && b.target.pid) { myHits++; share({ snowGameId: joinedId, snowHits: myHits }); }
+        }
         return false;
       });
       puffs = puffs.filter(p => { p.t -= dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 400 * dt; return p.t > 0; });
@@ -4882,10 +4917,128 @@
       VILLAGERS._list().forEach(v => {
         if (!(v.snowBack > 0)) return;
         v.snowBack -= dt;
-        if (v.snowBack <= 0 && !off && Math.hypot(v.x - (me.x + 32), v.y - (me.y + 90)) < RANGE + 120) {
+        if (v.snowBack <= 0 && (!off || gameOn()) && Math.hypot(v.x - (me.x + 32), v.y - (me.y + 90)) < RANGE + 120) {
           launch({ x: v.x, y: v.y }, { x: me.x + 32, y: me.y + 90 }, 'me');
         }
       });
+    }
+
+    // ── 눈싸움 대회 진행
+    function listen() {
+      try {
+        if (!firebase.auth || !firebase.auth().currentUser) return; // 익명 로그인 뒤에 읽을 수 있다
+        listening = true;
+        db.ref('.info/serverTimeOffset').on('value', s => { skew = Number(s.val()) || 0; });
+        db.ref('snowGame').on('value', s => { game = s.val(); }, () => { });
+      } catch (e) { }
+    }
+
+    function startGame() {
+      if (!isAdmin()) return;
+      if (gameOn()) { try { GUIDE.toast('이미 눈싸움 대회가 진행 중이에요.'); } catch (e) { } return; }
+      if (typeof db === 'undefined' || !db) { try { GUIDE.toast('접속 서버에 연결되지 않아 시작할 수 없어요.'); } catch (e) { } return; }
+      if (!confirm('⛄ 눈싸움 대회를 시작할까요?\n접속한 모든 분께 10초 카운트다운 후 60초 경기가 진행됩니다.')) return;
+      db.ref('snowGame').set({ startAt: firebase.database.ServerValue.TIMESTAMP, id: 'g' + Date.now().toString(36), by: String(state.avatar.name || '').slice(0, 40) })
+        .catch(() => { try { GUIDE.toast('대회를 시작하지 못했어요. (DB 규칙 반영 필요)'); } catch (e) { } });
+    }
+
+    // 순위: 이번 대회에 등록된 접속자만(주민 제외). 맞힌 수가 많을수록, 같으면 맞은 수가 적을수록 위
+    function rank(id) {
+      const rows = [];
+      if (joinedId === id) rows.push({ name: state.avatar.name || '나', hits: myHits, got: myGot, me: true });
+      Object.keys(state.otherPlayers || {}).forEach(pid => {
+        const p = state.otherPlayers[pid];
+        if (pid === state.mySessionId || !p || p.snowGameId !== id) return;
+        rows.push({ name: String(p.name || '손님'), hits: Number(p.snowHits) || 0, got: Number(p.snowGot) || 0 });
+      });
+      rows.sort((a, b) => b.hits - a.hits || a.got - b.got);
+      rows.forEach((r, i) => { r.rank = (i && rows[i - 1].hits === r.hits && rows[i - 1].got === r.got) ? rows[i - 1].rank : i + 1; });
+      return { id: id, rows: rows };
+    }
+
+    // 경기 중 주민도 참여: 가까운 주민이 사람들에게 던진다(순위에는 들어가지 않음)
+    function villagersJoin(dt) {
+      villTimer -= dt;
+      if (villTimer > 0) return;
+      villTimer = 1.2 + Math.random() * 2;
+      const me = state.avatar, pool = [{ t: 'me', x: me.x + 32, y: me.y + 90 }];
+      Object.keys(state.otherPlayers || {}).forEach(id => { const p = livePlayer(id); if (p) pool.push({ t: { key: 'p:' + id, pid: id }, x: p.x + 32, y: p.y + 90 }); });
+      const tg = pool[Math.floor(Math.random() * pool.length)];
+      const near = VILLAGERS._list().filter(v => { const d = Math.hypot(v.x - tg.x, v.y - tg.y); return v.frames && d > 60 && d < 420; });
+      if (!near.length) return;
+      const v = near[Math.floor(Math.random() * near.length)];
+      v.greet = Math.max(v.greet || 0, 0.8); v.path = [];
+      launch({ x: v.x, y: v.y }, { x: tg.x, y: tg.y }, tg.t);
+    }
+
+    function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
+
+    function renderHud(ph) {
+      const wrap = document.getElementById('world-container');
+      if (!wrap) return;
+      if (!hud) {
+        hud = el('div', 'position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:9500;pointer-events:none;display:none;padding:8px 20px;border-radius:22px;background:rgba(15,23,42,.88);color:#fff;font:700 17px "Noto Sans KR",sans-serif;white-space:nowrap;box-shadow:0 6px 20px rgba(0,0,0,.3);');
+        bigNum = el('div', 'position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);z-index:9500;pointer-events:none;display:none;color:#fff;font:900 120px "Outfit","Noto Sans KR",sans-serif;text-shadow:0 0 24px rgba(56,189,248,.9),0 6px 18px rgba(0,0,0,.5);');
+        wrap.appendChild(hud); wrap.appendChild(bigNum);
+      }
+      let key = ph;
+      if (ph === 'count' || ph === 'play') {
+        const t = elapsed(), sec = ph === 'count' ? Math.max(1, Math.ceil(CD - t)) : Math.max(0, Math.ceil(CD + PLAY - t));
+        key += sec + ':' + myHits + ':' + myGot;
+        if (key !== lastKey) {
+          hud.textContent = ph === 'count' ? '⛄ 눈싸움 대회 시작까지 ' + sec + '초 · S키(⛄)로 던져요'
+            : '⛄ 남은 시간 ' + sec + '초 · 🎯 맞힌 눈 ' + myHits + ' · 💥 맞은 눈 ' + myGot;
+          hud.style.background = ph === 'play' && sec <= 10 ? 'rgba(220,38,38,.9)' : 'rgba(15,23,42,.88)';
+          bigNum.textContent = ph === 'count' ? String(sec) : (t < CD + 1.2 ? '시작!' : '');
+        }
+        hud.style.display = 'block';
+        bigNum.style.display = bigNum.textContent ? 'block' : 'none';
+      } else { hud.style.display = 'none'; bigNum.style.display = 'none'; }
+      lastKey = key;
+      const showRes = ph === 'result' && result && game && result.id === game.id && dismissed !== game.id;
+      if (showRes && !resEl) drawResult(wrap);
+      if (!showRes && resEl) { resEl.remove(); resEl = null; }
+    }
+
+    function drawResult(wrap) {
+      resEl = el('div', 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9600;width:min(360px,86vw);max-height:70vh;overflow:auto;background:rgba(15,23,42,.95);border:1px solid rgba(255,255,255,.2);border-radius:18px;padding:18px;color:#fff;font:15px "Noto Sans KR",sans-serif;box-shadow:0 16px 40px rgba(0,0,0,.45);');
+      resEl.appendChild(el('div', 'font-weight:800;font-size:20px;text-align:center;margin-bottom:12px;', '🏆 눈싸움 대회 결과'));
+      if (!result.rows.length) resEl.appendChild(el('div', 'text-align:center;opacity:.8;padding:8px;', '이번 대회에 참가한 접속자가 없어요.'));
+      const medal = ['🥇', '🥈', '🥉'];
+      result.rows.forEach(r => {
+        const row = el('div', 'display:flex;align-items:center;gap:10px;padding:9px 10px;margin:4px 0;border-radius:10px;background:' + (r.me ? 'rgba(56,189,248,.3)' : 'rgba(255,255,255,.07)') + ';');
+        row.appendChild(el('span', 'width:44px;font-weight:800;', (medal[r.rank - 1] || '') + r.rank + '위'));
+        row.appendChild(el('span', 'flex:1;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;', r.name + (r.me ? ' (나)' : '')));
+        row.appendChild(el('span', 'font-size:13px;opacity:.9;white-space:nowrap;', '🎯 ' + r.hits + ' · 💥 ' + r.got));
+        resEl.appendChild(row);
+      });
+      resEl.appendChild(el('div', 'font-size:12px;opacity:.7;text-align:center;margin-top:8px;', '맞힌 눈이 많은 순 · 같으면 맞은 눈이 적은 순'));
+      const close = el('button', 'display:block;margin:12px auto 0;padding:8px 26px;border:0;border-radius:10px;background:#0ea5e9;color:#fff;font:700 15px "Noto Sans KR",sans-serif;cursor:pointer;', '닫기');
+      close.onclick = e => { e.stopPropagation(); dismissed = game ? game.id : ''; if (resEl) { resEl.remove(); resEl = null; } };
+      resEl.appendChild(close);
+      wrap.appendChild(resEl);
+    }
+
+    function syncButtons() {
+      const on = gameOn();
+      if (btnEl) btnEl.style.display = (inSeason() || on) ? '' : 'none';
+      if (offBtn) offBtn.style.display = (inSeason() && !on) ? '' : 'none'; // 경기 중에는 모두 참여
+      if (playBtn) { playBtn.style.display = isAdmin() ? '' : 'none'; playBtn.style.opacity = on ? '.45' : '1'; }
+    }
+
+    function tick(dt) {
+      if (!listening && typeof db !== 'undefined' && db) listen();
+      const ph = phase(), id = game && game.id;
+      if (gameOn() && id && joinedId !== id) { // 새 대회: 점수 0으로 참가 등록
+        joinedId = id; myHits = 0; myGot = 0; result = null;
+        share({ snowGameId: id, snowHits: 0, snowGot: 0 });
+        try { GUIDE.cancel(); } catch (e) { }
+      }
+      if (ph === 'result' && id && (!result || result.id !== id) && elapsed() > CD + PLAY + 1.5) result = rank(id); // 마지막 기록이 도착할 1.5초 여유
+      if (ph === 'play' && isFloor1()) villagersJoin(dt);
+      renderHud(ph);
+      syncT -= dt;
+      if (syncT <= 0) { syncT = 1; syncButtons(); }
     }
 
     function drawCap(x, headY, left) {
@@ -4955,8 +5108,9 @@
         try { GUIDE.toast(off ? '🙅 눈싸움을 쉬어요. 다른 사람이 나에게 던지지 않아요.' : '⛄ 눈싸움에 다시 참여해요!'); } catch (e) { }
       });
       setOff(false);
-      const sync = () => { const s = inSeason() ? '' : 'none'; btnEl.style.display = s; offBtn.style.display = s; };
-      sync(); setInterval(sync, 60000);
+      playBtn = addBtn('🎮', '눈싸움 대회 시작 (관리자 전용) · 10초 카운트다운 후 60초 경기', startGame);
+      playBtn.style.background = 'rgba(250,204,21,.45)';
+      syncButtons();
       window.addEventListener('keydown', e => {
         if (e.code !== 'KeyS' || e.repeat || state.isChatting) return;
         const tg = e.target && e.target.tagName;
@@ -4965,7 +5119,7 @@
       });
     }
 
-    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size, spins: spins.size, off: off }) };
+    return { mount: mount, update: update, draw: draw, throwBall: throwBall, noWallPass: playing, _state: () => ({ balls: balls.length, caps: caps.size, spins: spins.size, off: off, phase: phase(), hits: myHits, got: myGot, result: result }), _setGame: g => { game = g; } };
   })();
 
   function drawMyChatBubble() {
