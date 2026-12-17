@@ -4760,6 +4760,20 @@
       balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, t: 0, dur: d / SPEED, arc: 30 + d * 0.18 });
     }
 
+    // 던지는 소리: 배경음악 폴더의 "눈 던지는 소리.mp3"(사이트 audio/<파일ID>.mp3). 발자국처럼 내 동작에만 재생
+    const SFX_ID = '1xA9D0lRUAG1p3ccNMctFweUP2gwj7EMf';
+    let sfxPool = null, sfxIdx = 0;
+    function sfx() {
+      try {
+        if (!sfxPool) {
+          sfxPool = [0, 1, 2].map(() => { const a = new Audio('audio/' + SFX_ID + '.mp3'); a.preload = 'auto'; a.volume = 0.7; return a; });
+        }
+        const a = sfxPool[sfxIdx++ % sfxPool.length]; // 연달아 던져도 겹쳐서 들리도록 돌려 쓴다
+        a.currentTime = 0;
+        a.play().catch(() => { });
+      } catch (e) { }
+    }
+
     function share(patch) {
       if (typeof db === 'undefined' || !db || !state.mySessionId) return;
       try { db.ref('players/' + state.mySessionId).update(patch).catch(() => { }); } catch (e) { }
@@ -4773,6 +4787,7 @@
       const fx = av.x + 32, fy = av.y + 90, pick = pickTarget(fx, fy, av.direction);
       const to = pick.target ? footOf(pick.target) : { x: fx + pick.dv[0] * 300, y: fy + pick.dv[1] * 300 };
       launch({ x: fx, y: fy }, to, pick.target);
+      sfx();
       // 다른 접속자 화면에도 보이도록 알린다(주민은 사람마다 화면이 달라 떨어질 자리만 보낸다)
       share({ snowAt: Date.now(), snowTo: pick.target && pick.target.pid ? pick.target.pid : '', snowX: Math.round(to.x), snowY: Math.round(to.y) });
     }
