@@ -4688,19 +4688,22 @@
       loadNotices();
     }
 
-    return { mount: mount, goTo: goTo, step: step, cancel: cancel, draw: draw, newsLine: newsLine, setMetaNotices: setMetaNotices, _walk: () => walk, _places: () => places || (places = buildPlaces()) };
+    return { mount: mount, toast: toast, goTo: goTo, step: step, cancel: cancel, draw: draw, newsLine: newsLine, setMetaNotices: setMetaNotices, _walk: () => walk, _places: () => places || (places = buildPlaces()) };
   })();
 
   /* =====================================================================
      [눈싸움] 겨울(12~2월) 또는 실제로 눈이 올 때만 ⛄ 버튼(S키)이 생긴다.
-     - 혼자 놀기 방식: 주민·안내 챗봇에게만 던지고 내 화면에서만 보인다(서버 통신 없음)
+     - 주민·안내 챗봇·다른 접속자에게 던진다. 던진 사실은 접속자 DB(players)의
+       snowAt/snowTo/snowX/snowY로 알리고, 다른 사람 화면에서도 같은 눈덩이가 날아간다
+     - 위치 동기화와 따로 보낸다(규칙에 칸이 없어도 이동 동기화는 멀쩡하도록)
      - 점수·체력·쓰러짐 없음. 맞으면 머리에 눈이 쌓이고 😆, 몇 초 뒤 털어낸다
-     - 주민은 가끔 웃으며 되받아 던진다
+     - 🙅 버튼으로 쉬기(snowOff): 쉬는 사람에게는 다른 접속자가 던지지 않는다
      ===================================================================== */
   const SNOW = (function () {
     const RANGE = 380, SPEED = 480, COOL = 0.5, CAP = 3.2;
-    let balls = [], puffs = [], cool = 0, btnEl = null;
-    const caps = new Map(); // 맞은 대상 → 남은 시간
+    let balls = [], puffs = [], cool = 0, btnEl = null, offBtn = null, off = false;
+    const caps = new Map();   // 맞은 대상(주민 객체·챗봇 객체·내 아바타·'p:접속자ID') → 남은 시간
+    const seen = {};          // 접속자별 마지막으로 본 snowAt
     const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
 
     function inSeason() {
@@ -4710,11 +4713,27 @@
       return m === 12 || m <= 2 || snowing;
     }
 
+    // 같은 층에 실제로 보이는 다른 접속자
+    function livePlayer(id) {
+      const p = state.otherPlayers && state.otherPlayers[id];
+      if (!p || id === state.mySessionId || p.floor !== state.currentFloor || p.isGhost) return null;
+      if (!p.lastUpdate || p.x === undefined || p.y === undefined) return null;
+      return p;
+    }
+
     // 발 위치 기준 좌표
-    const footOf = t => t.isVillager ? { x: t.v.x, y: t.v.y } : { x: t.b.x + 32, y: t.b.y + 90 };
+    function footOf(t) {
+      if (t.pid) { const p = livePlayer(t.pid); return p ? { x: p.x + 32, y: p.y + 90 } : null; }
+      if (t.v) return { x: t.v.x, y: t.v.y };
+      return { x: t.b.x + 32, y: t.b.y + 90 };
+    }
     function targets() {
-      const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, isVillager: true, v: v }));
+      const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v }));
       [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
+      if (!off) Object.keys(state.otherPlayers || {}).forEach(id => {
+        const p = livePlayer(id);
+        if (p && !p.snowOff) out.push({ key: 'p:' + id, pid: id });
+      });
       return out;
     }
 
@@ -4723,7 +4742,9 @@
       const dv = { left: [-1, 0], right: [1, 0], up: [0, -1], down: [0, 1] }[dir] || [0, 1];
       let best = null, bd = RANGE;
       targets().forEach(t => {
-        const p = footOf(t), dx = p.x - fx, dy = p.y - fy, d = Math.hypot(dx, dy);
+        const p = footOf(t);
+        if (!p) return;
+        const dx = p.x - fx, dy = p.y - fy, d = Math.hypot(dx, dy);
         if (d < 30 || d > bd) return;
         if ((dx * dv[0] + dy * dv[1]) / d < 0.5) return;
         bd = d; best = t;
@@ -4731,9 +4752,14 @@
       return { target: best, dv: dv };
     }
 
-    function launch(from, to, target, fromMe) {
+    function launch(from, to, target) {
       const d = Math.max(60, Math.hypot(to.x - from.x, to.y - from.y));
-      balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, fromMe: fromMe, t: 0, dur: d / SPEED, arc: 30 + d * 0.18 });
+      balls.push({ sx: from.x, sy: from.y, tx: to.x, ty: to.y, target: target, t: 0, dur: d / SPEED, arc: 30 + d * 0.18 });
+    }
+
+    function share(patch) {
+      if (typeof db === 'undefined' || !db || !state.mySessionId) return;
+      try { db.ref('players/' + state.mySessionId).update(patch).catch(() => { }); } catch (e) { }
     }
 
     function throwBall() {
@@ -4743,30 +4769,57 @@
       cool = COOL;
       const fx = av.x + 32, fy = av.y + 90, pick = pickTarget(fx, fy, av.direction);
       const to = pick.target ? footOf(pick.target) : { x: fx + pick.dv[0] * 300, y: fy + pick.dv[1] * 300 };
-      launch({ x: fx, y: fy }, to, pick.target, true);
+      launch({ x: fx, y: fy }, to, pick.target);
+      // 다른 접속자 화면에도 보이도록 알린다(주민은 사람마다 화면이 달라 떨어질 자리만 보낸다)
+      share({ snowAt: Date.now(), snowTo: pick.target && pick.target.pid ? pick.target.pid : '', snowX: Math.round(to.x), snowY: Math.round(to.y) });
     }
 
     function hit(t) {
       caps.set(t.key, CAP);
-      if (t.isVillager) {
+      if (t.v) {
         const v = t.v;
         v.bubble = '😆'; v.bubbleTime = 2.5; v.greet = Math.max(v.greet || 0, 1.5);
         if (Math.random() < 0.4) v.snowBack = 1.2; // 가끔 되받아 던짐
       }
     }
 
+    // 다른 접속자가 던진 눈덩이를 내 화면에 띄운다
+    function receive() {
+      const now = Date.now();
+      Object.keys(state.otherPlayers || {}).forEach(id => {
+        const p = livePlayer(id);
+        if (!p || !p.snowAt || p.snowAt === seen[id]) return;
+        const first = seen[id] === undefined;
+        seen[id] = p.snowAt;
+        if (first && now - p.snowAt > 3000) return; // 입장 전에 던진 것은 건너뜀
+        const from = { x: p.x + 32, y: p.y + 90 };
+        let target = null, to = { x: Number(p.snowX) || from.x, y: Number(p.snowY) || from.y };
+        if (p.snowTo && p.snowTo === state.mySessionId) {
+          if (off) return;
+          target = 'me';
+          to = { x: state.avatar.x + 32, y: state.avatar.y + 90 };
+          if (typeof GUIDE !== 'undefined' && p.name) { try { GUIDE.toast('⛄ ' + p.name + '님이 눈덩이를 던졌어요!'); } catch (e) { } }
+        } else if (p.snowTo && livePlayer(p.snowTo)) {
+          target = { key: 'p:' + p.snowTo, pid: p.snowTo };
+          to = footOf(target);
+        }
+        launch(from, to, target);
+      });
+    }
+
     function update(dt) {
       if (!isFloor1()) { balls = []; puffs = []; return; }
       cool -= dt;
-      const meKey = state.avatar;
+      receive();
+      const me = state.avatar;
       balls = balls.filter(b => {
         b.t += dt;
         // 대상이 움직이면 따라간다(맞히기 쉽게)
-        if (b.target === 'me') { b.tx = meKey.x + 32; b.ty = meKey.y + 90; }
-        else if (b.target) { const p = footOf(b.target); b.tx = p.x; b.ty = p.y; }
+        if (b.target === 'me') { b.tx = me.x + 32; b.ty = me.y + 90; }
+        else if (b.target) { const p = footOf(b.target); if (p) { b.tx = p.x; b.ty = p.y; } }
         if (b.t < b.dur) return true;
         for (let i = 0; i < 10; i++) puffs.push({ x: b.tx, y: b.ty - 40, vx: (Math.random() - 0.5) * 160, vy: -Math.random() * 120, t: 0.45 });
-        if (b.target === 'me') caps.set(meKey, CAP);
+        if (b.target === 'me') caps.set(me, CAP);
         else if (b.target) hit(b.target);
         return false;
       });
@@ -4775,16 +4828,15 @@
       VILLAGERS._list().forEach(v => {
         if (!(v.snowBack > 0)) return;
         v.snowBack -= dt;
-        if (v.snowBack <= 0 && Math.hypot(v.x - (meKey.x + 32), v.y - (meKey.y + 90)) < RANGE + 120) {
-          launch({ x: v.x, y: v.y }, { x: meKey.x + 32, y: meKey.y + 90 }, 'me', false);
+        if (v.snowBack <= 0 && !off && Math.hypot(v.x - (me.x + 32), v.y - (me.y + 90)) < RANGE + 120) {
+          launch({ x: v.x, y: v.y }, { x: me.x + 32, y: me.y + 90 }, 'me');
         }
       });
     }
 
     function drawCap(x, headY, left) {
-      const a = Math.min(1, left / 0.5);
       ctx.save();
-      ctx.globalAlpha = a;
+      ctx.globalAlpha = Math.min(1, left / 0.5);
       ctx.fillStyle = '#ffffff';
       ctx.strokeStyle = 'rgba(148,163,184,0.9)';
       ctx.lineWidth = 1.5;
@@ -4799,11 +4851,20 @@
       ctx.restore();
     }
 
+    function laugh(x, y) {
+      ctx.font = '22px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+      ctx.fillText('😆', x, y);
+    }
+
     // 지도 좌표계에서 호출(캐릭터 위, 말풍선 아래)
     function draw() {
       if (!isFloor1()) return;
       caps.forEach((left, k) => {
-        if (k === state.avatar) drawCap(k.x + 32, k.y + 8 + (k.jumpY || 0), left);
+        if (k === state.avatar) { drawCap(k.x + 32, k.y + 8 + (k.jumpY || 0), left); laugh(k.x + 52, k.y + 22 + (k.jumpY || 0)); } // 이름표를 가리지 않게 머리 옆
+        else if (typeof k === 'string') {
+          const p = livePlayer(k.slice(2));
+          if (p) { drawCap(p.x + 32, p.y + 8 + (p.jumpY || 0), left); laugh(p.x + 52, p.y + 22 + (p.jumpY || 0)); }
+        }
         else if (k.frames) drawCap(k.x, k.y - 82, left);
         else drawCap(k.x + 32, k.y + 8, left);
       });
@@ -4818,18 +4879,28 @@
       ctx.fillStyle = '#ffffff';
       puffs.forEach(p => { ctx.globalAlpha = Math.max(0, p.t / 0.45); ctx.beginPath(); ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2); ctx.fill(); });
       ctx.globalAlpha = 1;
-      const me = state.avatar;
-      if (caps.has(me)) {
-        ctx.font = '22px sans-serif'; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
-        ctx.fillText('😆', me.x + 52, me.y + 22 + (me.jumpY || 0)); // 이름표를 가리지 않게 머리 옆
-      }
     }
 
-    // 길잡이 버튼 줄에 ⛄ 버튼을 붙인다(겨울에만 보임)
+    function setOff(v) {
+      off = v;
+      if (offBtn) {
+        offBtn.textContent = off ? '🙅' : '🙆';
+        offBtn.title = off ? '눈싸움 쉬는 중 · 눌러서 다시 참여' : '눈싸움 참여 중 · 눌러서 쉬기(다른 사람이 나에게 던지지 않아요)';
+        offBtn.style.background = off ? 'rgba(248,113,113,.45)' : 'rgba(255,255,255,.1)';
+      }
+      share({ snowOff: off });
+    }
+
+    // 길잡이 버튼 줄에 ⛄·🙆 버튼을 붙인다(겨울에만 보임)
     function mount(addBtn) {
-      btnEl = addBtn('⛄', '눈덩이 던지기 (S키) · 앞쪽 주민이나 챗봇에게 날아가요', throwBall);
+      btnEl = addBtn('⛄', '눈덩이 던지기 (S키) · 앞쪽 사람·주민·챗봇에게 날아가요', throwBall);
       btnEl.style.background = 'rgba(186,230,253,.35)';
-      const sync = () => { if (btnEl) btnEl.style.display = inSeason() ? '' : 'none'; };
+      offBtn = addBtn('🙆', '', () => {
+        setOff(!off);
+        try { GUIDE.toast(off ? '🙅 눈싸움을 쉬어요. 다른 사람이 나에게 던지지 않아요.' : '⛄ 눈싸움에 다시 참여해요!'); } catch (e) { }
+      });
+      setOff(false);
+      const sync = () => { const s = inSeason() ? '' : 'none'; btnEl.style.display = s; offBtn.style.display = s; };
       sync(); setInterval(sync, 60000);
       window.addEventListener('keydown', e => {
         if (e.code !== 'KeyS' || e.repeat || state.isChatting) return;
@@ -4839,7 +4910,7 @@
       });
     }
 
-    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size }) };
+    return { mount: mount, update: update, draw: draw, throwBall: throwBall, _state: () => ({ balls: balls.length, caps: caps.size, off: off }) };
   })();
 
   function drawMyChatBubble() {
