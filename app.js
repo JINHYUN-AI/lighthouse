@@ -1860,6 +1860,7 @@
     loadFloorMap(state.currentFloor);
     state.isRunning = true;
     initMobileControls();
+    try { GUIDE.mount(); } catch (e) { console.warn('[길잡이] 준비 실패:', e); }
     requestAnimationFrame(gameLoop);
   }
 
@@ -2733,10 +2734,11 @@
     if (!msg || !time || Date.now() - time > 4000) return;
 
     ctx.save();
-    ctx.font = "bold 13px 'Noto Sans KR', sans-serif";
+    const bigEmoji = /^\p{Extended_Pictographic}\uFE0F?$/u.test(msg); // 이모티콘 하나만 보낸 경우
+    ctx.font = bigEmoji ? "30px sans-serif" : "bold 13px 'Noto Sans KR', sans-serif";
 
     const lines = msg.split('\n');
-    const lineHeight = 18;
+    const lineHeight = bigEmoji ? 36 : 18;
     let maxWidth = 0;
     lines.forEach(line => {
       const tw = ctx.measureText(line).width;
@@ -3347,10 +3349,17 @@
       if (state.keys['ArrowLeft']) { nX -= speed; av.direction = 'left'; moved = true; vx = -baseSpeed; }
       if (state.keys['ArrowRight']) { nX += speed; av.direction = 'right'; moved = true; vx = baseSpeed; }
 
+      let autoMoved = false;
+      if (moved) GUIDE.cancel(); // 방향키를 누르면 길 안내 중단
+      else {
+        const g = GUIDE.step(av, dt, baseSpeed);
+        if (g) { nX = g.x; nY = g.y; av.direction = g.dir; moved = true; autoMoved = true; vx = (g.dir === 'left' ? -1 : g.dir === 'right' ? 1 : 0) * baseSpeed; vy = (g.dir === 'up' ? -1 : g.dir === 'down' ? 1 : 0) * baseSpeed; }
+      }
+
       av.vx = vx; av.vy = vy; // 속도 정보 저장 (동기화용)
 
       // 충돌 체크 및 위치 반영
-      const overrideCollision = state.keys['ShiftLeft'] || state.keys['ShiftRight'] || av.isGhost;
+      const overrideCollision = state.keys['ShiftLeft'] || state.keys['ShiftRight'] || av.isGhost || autoMoved; // 길 안내 경로는 이미 벽을 피함
 
       // [v16.0] 맵 밖으로 튕김 방지 (Bound Check) 및 최종 위치 클램핑
       const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
@@ -3493,6 +3502,7 @@
     let list = [], groups = [], cells = [], grid = null, cols = 0, rows = 0, mask = null;
     let groupTimer = 3;
     let botZones = {};
+    let newsCool = 0;
 
     const rand = (a, b) => a + Math.random() * (b - a);
     const pick = arr => arr[Math.floor(Math.random() * arr.length)];
@@ -3768,12 +3778,16 @@
         return false;
       });
 
+      newsCool -= dt;
       const me = state.avatar, meX = me.x + 32, meY = me.y + 90;
       list.forEach(v => {
         v.bubbleTime -= dt; v.greetCool -= dt;
         // 내 캐릭터가 다가오면 멈춰 서서 인사
+        if (v.reply) { v.reply.t -= dt; if (v.reply.t <= 0) { if (!(v.bubbleTime > 0 && v.bubble.length > 3)) { v.bubble = v.reply.e; v.bubbleTime = 2.5; } v.reply = null; } } // 소식 말풍선은 덮지 않음
         if (v.greetCool <= 0 && Math.hypot(meX - v.x, meY - v.y) < 85) {
-          v.greetCool = 20; v.greet = 2.5; v.bubble = '👋'; v.bubbleTime = 2.5;
+          v.greetCool = 20;
+          if (newsCool <= 0) { newsCool = 12; v.greet = 6; v.bubble = GUIDE.newsLine(); v.bubbleTime = 6; } // 소식 전하기
+          else { v.greet = 2.5; v.bubble = '👋'; v.bubbleTime = 2.5; }
         }
         if (v.greet > 0) { v.greet -= dt; v.anim = 0; face(v, meX, meY); return; }
 
@@ -3819,6 +3833,18 @@
       ctx.textBaseline = 'middle';
       list.forEach(v => {
         if (!v.frames || !(v.bubbleTime > 0)) return;
+        if (v.bubble.length > 3) { // 소식 한 줄: 둥근 상자
+          ctx.font = "bold 13px 'Noto Sans KR', sans-serif";
+          const w = Math.min(320, ctx.measureText(v.bubble).width + 24), y = v.y - 112;
+          ctx.fillStyle = 'rgba(255,255,255,0.97)';
+          ctx.strokeStyle = '#22c55e'; ctx.lineWidth = 2;
+          roundRect(ctx, v.x - w / 2, y - 15, w, 30, 12); ctx.fill(); ctx.stroke();
+          ctx.beginPath(); ctx.moveTo(v.x - 6, y + 15); ctx.lineTo(v.x + 6, y + 15); ctx.lineTo(v.x, y + 22); ctx.closePath(); ctx.fill();
+          ctx.fillStyle = '#0f172a';
+          ctx.fillText(v.bubble, v.x, y + 1, w - 16);
+          ctx.font = '18px sans-serif';
+          return;
+        }
         ctx.fillStyle = 'rgba(255,255,255,0.95)';
         ctx.beginPath(); ctx.arc(v.x, v.y - 102, 16, 0, Math.PI * 2); ctx.fill();
         ctx.fillStyle = '#0f172a';
@@ -3903,7 +3929,24 @@
       });
     }
 
-    return { roam: roam, welcome: welcome, update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
+    // [방문자 길잡이] 길찾기 격자를 내 캐릭터 안내에도 빌려준다(발 위치 기준 좌표)
+    const nav = {
+      ready: () => !!grid && mask === state.collisionMask && !!cells.length && (state.currentFloor === 1 || state.currentFloor === '1'),
+      walkable: (x, y) => walkable(x, y),
+      nearest: (x, y) => { const p = center(nearestCell(x, y)); return [p.x, p.y]; },
+      path: (fx, fy, tx, ty) => findPath({ x: fx, y: fy }, walkable(tx, ty) ? cellAt(tx, ty) : nearestCell(tx, ty))
+    };
+
+    // 내 이모티콘에 근처 주민이 따라 반응
+    const REPLY = { '👋': ['👋', '😊'], '😊': ['😊', '😄'], '👍': ['👍', '😄'], '👏': ['👏', '🎵'], '❤️': ['❤️', '😊'], '😂': ['😂', '😄'] };
+    function react(x, y, e) {
+      list.forEach(v => {
+        if (!v.frames || Math.hypot(v.x - x, v.y - y) > 240 || Math.random() > 0.65) return;
+        v.reply = { e: pick(REPLY[e] || ['😊']), t: rand(0.3, 1.3) };
+      });
+    }
+
+    return { nav: nav, react: react, roam: roam, welcome: welcome, update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
   })();
 
   function updateAIBot(dt) {
@@ -4400,6 +4443,233 @@
     return { begin: begin, run: run };
   })();
 
+  /* ════════════════════════════════════════════════════════════
+     [방문자 길잡이] ① 장소 바로가기·지도 클릭 이동 ② 이모티콘 반응 ③ 소식을 전하는 주민
+     - 1층에서만 동작(길찾기는 VILLAGERS 격자 사용). 서버 통신은 입장 때 공지 목록 1회뿐
+     - 이모티콘은 기존 채팅 말풍선(message/msgTime)으로 보내 접속자 DB 규칙을 바꾸지 않는다
+  ════════════════════════════════════════════════════════════ */
+  const GUIDE = (function () {
+    const EMOTES = ['👋', '😊', '👍', '👏', '❤️', '😂'];
+    let walk = null, places = null, panel = null, toastTimer = 0, notices = [];
+
+    const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
+
+    function toast(text) {
+      let el = document.getElementById('guide-toast');
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'guide-toast';
+        el.style.cssText = 'position:absolute;left:50%;top:84px;transform:translateX(-50%);z-index:70;background:rgba(15,23,42,.88);color:#fff;padding:9px 18px;border-radius:20px;font:600 14px "Noto Sans KR",sans-serif;pointer-events:none;transition:opacity .3s;';
+        document.getElementById('world-container').appendChild(el);
+      }
+      el.textContent = text;
+      el.style.opacity = '1';
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { el.style.opacity = '0'; }, 2600);
+    }
+
+    // ① 지도 색 영역(공간 안내)마다 걸어서 갈 수 있는 도착점을 찾는다(처음 열 때 한 번)
+    function buildPlaces() {
+      const zones = (state.zoneConfigs && (state.zoneConfigs['1'] || state.zoneConfigs[1])) || [];
+      const cm = state.colorMap;
+      if (!cm || !zones.length || !VILLAGERS.nav.ready()) return [];
+      const acc = new Map();
+      for (let y = 4; y < cm.height; y += 8) {
+        for (let x = 4; x < cm.width; x += 8) {
+          const k = (y * cm.width + x) * 4;
+          if (cm.data[k + 3] <= 50) continue;
+          const z = findClosestZone(cm.data[k], cm.data[k + 1], cm.data[k + 2]);
+          if (!z || !z.place) continue;
+          const name = String(z.place).trim();
+          if (!acc.has(name)) acc.set(name, []);
+          acc.get(name).push([x, y]);
+        }
+      }
+      const out = [];
+      acc.forEach((pts, name) => {
+        const cx = pts.reduce((s, p) => s + p[0], 0) / pts.length, cy = pts.reduce((s, p) => s + p[1], 0) / pts.length;
+        let best = null, bd = Infinity;
+        pts.forEach(p => {
+          if (!VILLAGERS.nav.walkable(p[0], p[1])) return;
+          const d = (p[0] - cx) * (p[0] - cx) + (p[1] - cy) * (p[1] - cy);
+          if (d < bd) { bd = d; best = p; }
+        });
+        if (!best) best = VILLAGERS.nav.nearest(cx, cy);
+        if (best) out.push({ name: name, x: best[0], y: best[1] });
+      });
+      return out.sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+    }
+
+    // 목표 지점(발 위치 기준)까지 걷기 시작
+    function goTo(tx, ty, label) {
+      if (!isFloor1() || !VILLAGERS.nav.ready()) { toast('길 안내는 1층 마을에서만 쓸 수 있어요.'); return; }
+      const av = state.avatar;
+      const path = VILLAGERS.nav.path(av.x + 32, av.y + 90, tx, ty);
+      if (!path || !path.length) { toast('그곳으로 가는 길을 찾지 못했어요.'); return; }
+      walk = { path: path, label: label || '', goal: path[path.length - 1] };
+      if (state.targetCamOffset) { state.targetCamOffset.x = 0; state.targetCamOffset.y = 0; }
+      if (label) toast('📍 ' + label + '(으)로 안내합니다. 방향키를 누르면 멈춰요.');
+    }
+
+    // 이동 처리: 방향키 입력이 없을 때 호출. 다음 위치를 돌려준다(없으면 null)
+    function step(av, dt, speed) {
+      if (!walk) return null;
+      if (!isFloor1()) { walk = null; return null; }
+      let fx = av.x + 32, fy = av.y + 90, move = speed * dt, dir = av.direction;
+      while (walk.path.length && move > 0) {
+        const t = walk.path[0], dx = t.x - fx, dy = t.y - fy, d = Math.hypot(dx, dy);
+        dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? 'right' : 'left') : (dy > 0 ? 'down' : 'up');
+        if (d <= move) { fx = t.x; fy = t.y; move -= d; walk.path.shift(); }
+        else { fx += dx / d * move; fy += dy / d * move; move = 0; }
+      }
+      if (!walk.path.length) {
+        if (walk.label) toast('🎉 ' + walk.label + '에 도착했어요.');
+        walk = null;
+      }
+      return { x: fx - 32, y: fy - 90, dir: dir };
+    }
+
+    function cancel() { walk = null; }
+
+    // 남은 길(점선)과 도착 표시. 지도 좌표계에서 호출
+    function draw() {
+      if (!walk) return;
+      const av = state.avatar, t = performance.now() / 1000;
+      ctx.save();
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
+      ctx.lineWidth = 4;
+      ctx.setLineDash([10, 9]);
+      ctx.lineDashOffset = -t * 30;
+      ctx.beginPath();
+      ctx.moveTo(av.x + 32, av.y + 90);
+      walk.path.forEach(p => ctx.lineTo(p.x, p.y));
+      ctx.stroke();
+      ctx.setLineDash([]);
+      const g = walk.goal, r = 16 + 5 * Math.sin(t * 4);
+      ctx.fillStyle = 'rgba(56, 189, 248, 0.25)';
+      ctx.beginPath(); ctx.ellipse(g.x, g.y, r * 1.6, r * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = '#0ea5e9'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.ellipse(g.x, g.y, r * 1.6, r * 0.8, 0, 0, Math.PI * 2); ctx.stroke();
+      ctx.font = '28px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+      ctx.fillText('📍', g.x, g.y - 6 - 6 * Math.abs(Math.sin(t * 3)));
+      ctx.restore();
+    }
+
+    function togglePanel() {
+      if (panel && panel.style.display !== 'none') { panel.style.display = 'none'; return; }
+      if (!isFloor1() || !VILLAGERS.nav.ready()) { toast('길 안내는 1층 마을에서만 쓸 수 있어요.'); return; }
+      if (!places || !places.length) places = buildPlaces();
+      if (!panel) {
+        panel = document.createElement('div');
+        panel.id = 'guide-place-panel';
+        panel.style.cssText = 'position:absolute;right:76px;top:50%;transform:translateY(-50%);z-index:66;width:220px;max-height:60vh;overflow:auto;background:rgba(15,23,42,.92);border:1px solid rgba(255,255,255,.15);border-radius:14px;padding:10px;color:#fff;font:14px "Noto Sans KR",sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);';
+        document.getElementById('world-container').appendChild(panel);
+      }
+      panel.textContent = '';
+      const head = document.createElement('div');
+      head.textContent = '📍 어디로 갈까요?';
+      head.style.cssText = 'font-weight:700;margin:2px 4px 8px;';
+      panel.appendChild(head);
+      if (!places.length) {
+        const none = document.createElement('div');
+        none.textContent = '안내할 장소가 없어요. 지도를 눌러 원하는 곳으로 갈 수 있어요.';
+        none.style.cssText = 'opacity:.8;padding:4px;';
+        panel.appendChild(none);
+      }
+      places.forEach(p => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = p.name;
+        b.style.cssText = 'display:block;width:100%;text-align:left;margin:3px 0;padding:9px 12px;border:0;border-radius:9px;background:rgba(255,255,255,.08);color:#fff;font:inherit;cursor:pointer;';
+        b.onmouseenter = () => { b.style.background = 'rgba(56,189,248,.35)'; };
+        b.onmouseleave = () => { b.style.background = 'rgba(255,255,255,.08)'; };
+        b.onclick = () => { panel.style.display = 'none'; goTo(p.x, p.y, p.name); };
+        panel.appendChild(b);
+      });
+      panel.style.display = 'block';
+    }
+
+    // ② 이모티콘: 내 머리 위에 띄우고(다른 접속자에게도 보임) 근처 주민이 따라 반응
+    function emote(e) {
+      const av = state.avatar;
+      av.message = e;
+      av.msgTime = Date.now();
+      try { syncMyPosition(true); } catch (err) { }
+      VILLAGERS.react(av.x + 32, av.y + 90, e);
+    }
+
+    // ③ 주민이 전할 소식 한 줄
+    function newsLine() {
+      const lines = [];
+      const h = (new Date().getUTCHours() + 9) % 24;
+      lines.push(h >= 5 && h < 11 ? '좋은 아침이에요! 오늘도 반가워요.' : h < 14 ? '점심은 맛있게 드셨어요?' : h < 18 ? '오후도 힘내세요!' : h < 22 ? '편안한 저녁 보내세요.' : '늦은 밤이에요. 푹 쉬세요.');
+      const sky = SKYFX._state().kind;
+      if (sky && sky.type === 'snow') lines.push('눈이 와요! 길이 미끄러우니 조심하세요.');
+      if (sky && sky.type === 'rain') lines.push('비가 와요. 우산 꼭 챙기세요.');
+      const tEl = document.getElementById('weather-temp-el'), temp = tEl ? parseFloat(tEl.textContent) : NaN;
+      if (!isNaN(temp) && temp <= 0) lines.push('오늘은 영하예요. 따뜻하게 입으세요!');
+      notices.forEach(n => lines.push(n));
+      lines.push('마을 오른쪽 버튼 📍을 누르면 가고 싶은 곳으로 안내해 드려요.');
+      return lines[Math.floor(Math.random() * lines.length)];
+    }
+
+    const cut = s => { s = String(s || '').replace(/\s+/g, ' ').trim(); return s.length > 22 ? s.slice(0, 21) + '…' : s; };
+
+    function loadNotices() {
+      if (typeof google === 'undefined' || !google.script) return;
+      google.script.run.withSuccessHandler(list => {
+        const now = Date.now();
+        (list || []).filter(n => n && n.title && (n.isPinned || (now - new Date(String(n.date).replace(' ', 'T')).getTime()) < 14 * 86400000))
+          .slice(0, 3).forEach(n => notices.push('새 소식이 있어요! 「' + cut(n.title) + '」'));
+      }).getNoticeList();
+    }
+
+    function setMetaNotices(list) {
+      (list || []).slice(0, 3).forEach(n => { if (n && n.title) notices.push('「' + cut(n.title) + '」 소식 들으셨어요?'); });
+    }
+
+    // 화면 버튼과 지도 클릭 연결(입장 때 한 번)
+    function mount() {
+      const wrap = document.getElementById('world-container');
+      if (!wrap || document.getElementById('guide-bar')) return;
+      const bar = document.createElement('div');
+      bar.id = 'guide-bar';
+      bar.style.cssText = 'position:absolute;right:16px;top:50%;transform:translateY(-50%);z-index:65;display:flex;flex-direction:column;gap:6px;padding:6px;background:rgba(15,23,42,.6);border:1px solid rgba(255,255,255,.15);border-radius:16px;';
+      const btn = (label, title, fn) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = label; b.title = title;
+        const sz = window.innerHeight < 560 ? 32 : 44; // 낮은 화면(휴대폰 가로)에서는 작게
+        b.style.cssText = 'width:' + sz + 'px;height:' + sz + 'px;border:0;border-radius:12px;background:rgba(255,255,255,.1);font-size:' + Math.round(sz * 0.5) + 'px;cursor:pointer;line-height:1;touch-action:manipulation;';
+        b.addEventListener('click', e => { e.stopPropagation(); fn(); b.blur(); });
+        bar.appendChild(b);
+        return b;
+      };
+      const place = btn('📍', '장소 바로가기', togglePanel);
+      place.style.background = 'rgba(14,165,233,.55)';
+      EMOTES.forEach((e, i) => btn(e, '이모티콘 ' + e + ' (숫자키 ' + (i + 1) + ')', () => emote(e)));
+      wrap.appendChild(bar);
+
+      // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
+      wrap.addEventListener('click', e => {
+        if (e.target !== wrap || state.isChatting || !state.cam) return;
+        const r = wrap.getBoundingClientRect();
+        goTo(state.cam.x + e.clientX - r.left, state.cam.y + e.clientY - r.top, '');
+        if (panel) panel.style.display = 'none';
+      });
+      window.addEventListener('keydown', e => {
+        if (state.isChatting || e.repeat) return;
+        const t = e.target && e.target.tagName;
+        if (t === 'INPUT' || t === 'TEXTAREA') return;
+        const n = /^Digit([1-6])$/.exec(e.code);
+        if (n && document.body.classList.contains('metaverse-active')) emote(EMOTES[n[1] - 1]);
+        if (e.code === 'Escape' && panel) panel.style.display = 'none';
+      });
+      loadNotices();
+    }
+
+    return { mount: mount, goTo: goTo, step: step, cancel: cancel, draw: draw, newsLine: newsLine, setMetaNotices: setMetaNotices, _walk: () => walk, _places: () => places || (places = buildPlaces()) };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -4420,6 +4690,7 @@
 
     const camX = Math.max(0, Math.min(state.currentMapImg.width - vW, state.avatar.x - vW / 2 + 32 + (state.camOffset ? state.camOffset.x : 0)));
     const camY = Math.max(0, Math.min(state.currentMapImg.height - vH, state.avatar.y - vH / 2 + 48 + (state.camOffset ? state.camOffset.y : 0)));
+    state.cam = { x: camX, y: camY }; // [길잡이] 지도 클릭 위치 계산용
 
     // [v12.5] 원경 배경 분리 렌더링
     if (bgCtx) {
@@ -4438,6 +4709,7 @@
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
+    GUIDE.draw(); // [길잡이] 남은 길·도착 표시
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
@@ -6680,6 +6952,7 @@
     try {
       google.script.run
         .withSuccessHandler(function (notices) {
+          try { GUIDE.setMetaNotices(notices); } catch (e) { }
           console.log("🔔 서버에서 받은 공지 목록:", JSON.stringify(notices));
 
           // [수정] 각 행별(Row 2, Row 3, Row 4) 체크박스 상태에 따라 독립적으로 네온사인 활성화
