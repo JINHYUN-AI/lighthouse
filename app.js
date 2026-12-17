@@ -1038,6 +1038,12 @@
     return state.collisionMask[py * mw + px] === 1;
   }
 
+  // [겨울왕국] MapConfig 탭 A열 '겨울왕국' 행의 맵. 1층 마을 아래 끝 길(종교시설 앞)에서 들어간다
+  const WINTER_KEY = '겨울왕국';
+  const isWinterFloor = () => state.currentFloor === WINTER_KEY;
+  const isMainFloor = () => state.currentFloor === 1 || state.currentFloor === '1';
+  const floorCache = {}; // 층별 분석 결과(다시 돌아올 때 내려받지 않고 바로 연다)
+
   function startMetaverse(selectedPersona, isStaff = false) {
     state.avatar.personality = selectedPersona;
     state.avatar.name = selectedPersona; // 네임택용 이름 설정
@@ -1188,6 +1194,11 @@
 
   // [v23.2] 메타버스 진입 속도 필살 최적화: 맵 분석은 필요한 경우에만 최소화 수행
   function loadFloorMap(f) {
+    // [겨울왕국] 떠나는 층의 분석 결과를 보관(돌아올 때 즉시 열기)
+    if (state.mapLoaded && state.currentMapImg) {
+      floorCache[String(state.currentFloor)] = { img: state.currentMapImg, night: state.isNightMap, coll: state.collisionMask,
+        fgMask: state.foregroundMask, fgCanvas: state.foregroundCanvas, color: state.colorMap, obj: state.objectColorMap };
+    }
     state.mapLoaded = false;
     state.currentFloor = f;
     state.mapChanged = true; // [v35.5] 미니맵 갱신 알림
@@ -1206,6 +1217,28 @@
     const useNightMap = Boolean((isAlwaysNight || isNightTime) && cfg.nightId);
     state.isNightMap = useNightMap; // [야간 모드 상태 저장] 분수대 등 야간 전용 표시 제어용
     const activeMapFileId = useNightMap ? cfg.nightId : cfg.id;
+    // [겨울왕국] 출입구로 옮겨 갈 자리(맵 크기 대비 비율, 발 기준)
+    const applySpawn = (img) => {
+      const sp = state.pendingSpawn;
+      if (!sp || !img) return;
+      state.pendingSpawn = null;
+      state.avatar.x = sp.fx * img.width - 32;
+      state.avatar.y = sp.fy * img.height - 90;
+    };
+    const kept = floorCache[String(f)];
+    if (kept && kept.night === useNightMap) {
+      state.currentMapImg = kept.img; state.collisionMask = kept.coll;
+      state.foregroundMask = kept.fgMask; state.foregroundCanvas = kept.fgCanvas;
+      state.colorMap = kept.color; state.objectColorMap = kept.obj;
+      applySpawn(kept.img);
+      state.mapLoaded = true;
+      state.avatar.spawnTimer = 2.0;
+      syncMyPosition(true);
+      return;
+    }
+    // 다른 층의 벽·가림·영역 정보가 남지 않도록 비운다
+    state.collisionMask = null; state.foregroundMask = null; state.foregroundCanvas = null;
+    state.colorMap = null; state.objectColorMap = null;
     console.log(`🌙 [맵 모드] 현재 시각: ${nowHour}시 | 상시야간(I열): ${isAlwaysNight} | 저녁맵ID(H열): ${cfg.nightId} ➔ ${useNightMap ? '저녁 맵(야간 - 분수대 OFF)' : '낮 맵(주간 - 분수대 ON)'} 로드 (ID: ${activeMapFileId})`);
 
     // 1. 핵심 비주얼(맵 이미지) 우선 로드 (썸네일 직링크 - 초고속)
@@ -1218,6 +1251,7 @@
           state.avatar.y = 1900; // 좌상단(0,0) 기준 Y 좌표
           state.firstEntry = false;
         }
+        applySpawn(img);
         res(img);
       };
       img.onerror = () => { console.error("Map Load Error"); res(null); };
@@ -1273,10 +1307,12 @@
     }).then(() => {
       state.mapLoaded = true;
       state.avatar.spawnTimer = 2.0;
-      setTimeout(hideWorldLoading, 200);
-      // [속도] 장식(AI봇·분수대·시네마 프레임 24장)은 입장 완료 후 내려받아 준비되는 대로 표시
-      loadAIBotAvatar();
-      loadCinemaImages();
+      if (!state.quietLoad) { // [겨울왕국] 출입구 이동 때는 입장 화면·장식을 다시 하지 않는다
+        setTimeout(hideWorldLoading, 200);
+        // [속도] 장식(AI봇·분수대·시네마 프레임 24장)은 입장 완료 후 내려받아 준비되는 대로 표시
+        loadAIBotAvatar();
+        loadCinemaImages();
+      }
       // [v24.0] 입장 직후 3회 연속 강제 전송 — 다른 접속자에게 내 존재를 확실히 알림
       syncMyPosition(true);
       setTimeout(() => syncMyPosition(true), 500);
@@ -2892,7 +2928,7 @@
       if (title && title.innerText !== zoneTitle) { // 새로운 구역일 때만 갱신
         title.innerText = zoneTitle;
         if (desc) desc.innerText = zone.desc || "";
-        if (hudLoc) hudLoc.innerText = `${state.currentFloor}F ${zoneTitle}`;
+        if (hudLoc) hudLoc.innerText = `${isWinterFloor() ? '❄️ 겨울왕국' : state.currentFloor + 'F'} ${zoneTitle}`;
 
         if (card) {
           card.classList.add('active');
@@ -2915,7 +2951,7 @@
       if (card) card.classList.remove('active');
       if (state.zoneTimer) { clearTimeout(state.zoneTimer); state.zoneTimer = null; }
       if (title) title.innerText = "";
-      if (hudLoc) hudLoc.innerText = `${state.currentFloor}F 로비`;
+      if (hudLoc) hudLoc.innerText = isWinterFloor() ? '❄️ 겨울왕국' : `${state.currentFloor}F 로비`;
     }
   }
 
@@ -2965,8 +3001,8 @@
   // [v12.3] 상호작용(F키) 처리 — 층 이동 + 외부링크 + AI챗봇 통합
   function handleInteraction() {
     // [신규] AI봇 또는 AI봇2 근접 시 F키 → AI 챗봇 모달 실행
-    if ((state.aiBot && state.aiBot.active && state.aiBot.isPaused) ||
-      (state.aiBot2 && state.aiBot2.active && state.aiBot2.isPaused)) {
+    if (isMainFloor() && ((state.aiBot && state.aiBot.active && state.aiBot.isPaused) ||
+      (state.aiBot2 && state.aiBot2.active && state.aiBot2.isPaused))) {
       openAIChatbot();
       return;
     }
@@ -3321,6 +3357,137 @@
     return isNaN(r) ? null : { r, g, b };
   }
 
+  /* ════════════════════════════════════════════════════════════
+     [겨울왕국] 1층 마을 ↔ 겨울왕국 출입구와 얼음 미끄럼
+     - 들어가기: 1층 맵 아래 끝 길(종교시설 앞)로 내려가면 겨울왕국 맨 위 길에 선다
+     - 나가기: 겨울왕국 맨 위 길(축제 아치 위)로 올라가면 마을의 같은 길로 돌아온다
+     - 맵: MapConfig 탭 A열 '겨울왕국' 행(전체맵·라인·벽면). 행이 없으면 출입구도 생기지 않는다
+     - 얼음: 겨울왕국 전체가 미끄럽다. 속도가 천천히 붙고, 손을 떼도 한동안 미끄러진다
+     ════════════════════════════════════════════════════════════ */
+  const ICE = (() => {
+    let svx = 0, svy = 0;
+    function step(av, ix, iy, dt, free) {
+      const pushing = !!(ix || iy);
+      const k = 1 - Math.exp(-(pushing ? 2.6 : 0.9) * dt); // 누르면 천천히 붙고, 떼면 천천히 멈춘다
+      svx += (ix - svx) * k; svy += (iy - svy) * k;
+      if (!pushing && Math.hypot(svx, svy) < 12) { svx = 0; svy = 0; }
+      let x = av.x + svx * dt, y = av.y + svy * dt;
+      if (!free && isColliding(x, y)) { // 벽에 부딪히면 그 방향만 살짝 튕긴다
+        if (!isColliding(x, av.y)) { y = av.y; svy *= -0.25; }
+        else if (!isColliding(av.x, y)) { x = av.x; svx *= -0.25; }
+        else { x = av.x; y = av.y; svx *= -0.3; svy *= -0.3; }
+      }
+      return { x: x, y: y, vx: svx, vy: svy, moving: x !== av.x || y !== av.y };
+    }
+    return { on: () => isWinterFloor(), step: step, reset: () => { svx = 0; svy = 0; } };
+  })();
+
+  const PORTAL = (() => {
+    // 비율 좌표(발 기준): 1층 맵 3600x2400에서 아래 끝 길이 x 1850~2235
+    const GATE1 = { x0: 0.514, x1: 0.62, band: 30 };
+    const BACK1 = { fx: 0.567, fy: 0.954 };   // 마을로 돌아와 설 자리(출입구 바로 위)
+    const GATEW = { x0: 0.42, x1: 0.58, band: 40 };
+    const SPAWNW = { fx: 0.5, fy: 0.065 };    // 겨울왕국 맨 위 길(축제 아치 위쪽)
+    let busy = false, cool = 0, veil = null, veilText = null;
+    const hasWinter = () => { const c = state.mapConfigs && state.mapConfigs[WINTER_KEY]; return !!(c && c.id); };
+    const toast = (m) => { try { GUIDE.toast(m); } catch (e) { } };
+
+    function showVeil(text) {
+      if (!veil) {
+        veil = document.createElement('div');
+        veil.style.cssText = 'position:fixed;inset:0;z-index:9400;display:flex;align-items:center;justify-content:center;' +
+          'background:radial-gradient(circle at 50% 45%,#ffffff 0%,#e3f2ff 55%,#bcdcf5 100%);opacity:0;transition:opacity .35s ease;';
+        veilText = document.createElement('div');
+        veilText.style.cssText = 'font:700 22px/1.5 sans-serif;color:#2b5d8a;text-align:center;letter-spacing:-0.3px;';
+        veil.appendChild(veilText);
+        document.body.appendChild(veil);
+      }
+      veilText.textContent = text;
+      veil.style.display = 'flex';
+      requestAnimationFrame(() => { veil.style.opacity = '1'; });
+    }
+    function hideVeil() {
+      if (!veil) return;
+      veil.style.opacity = '0';
+      setTimeout(() => { if (!busy) veil.style.display = 'none'; }, 380);
+    }
+    function setHud() {
+      const hudLoc = document.getElementById('location-name');
+      if (hudLoc) hudLoc.innerText = isWinterFloor() ? '❄️ 겨울왕국' : state.currentFloor + 'F 로비';
+    }
+
+    function go(floor, spawn, text, done) {
+      if (busy) return;
+      busy = true;
+      try { GUIDE.cancel(); } catch (e) { }
+      ICE.reset();
+      showVeil(text);
+      const prevImg = state.currentMapImg;
+      setTimeout(() => {
+        state.pendingSpawn = spawn;
+        state.quietLoad = true;
+        loadFloorMap(floor);
+        const t0 = Date.now();
+        const wait = setInterval(() => {
+          if (!state.mapLoaded && Date.now() - t0 < 30000) return;
+          clearInterval(wait);
+          state.quietLoad = false;
+          state.pendingSpawn = null;
+          busy = false; cool = 1.5;
+          const failed = !state.mapLoaded || state.currentMapImg === prevImg;
+          if (failed && floor !== 1) { // 겨울왕국을 못 열면 마을로 되돌린다
+            go(1, BACK1, '🏠 마을로 돌아가는 중…', () => toast('겨울왕국을 열지 못했어요. 잠시 뒤 다시 와 주세요.'));
+            return;
+          }
+          ICE.reset();
+          setHud();
+          syncMyPosition(true);
+          hideVeil();
+          if (done) done();
+        }, 100);
+      }, 380);
+    }
+
+    function update(dt) {
+      if (cool > 0) cool -= dt;
+      if (busy || cool > 0 || !state.mapLoaded || !state.currentMapImg || state.isChatting) return;
+      const av = state.avatar, mw = state.currentMapImg.width, mh = state.currentMapImg.height;
+      const fx = av.x + 32, fy = av.y + 90;
+      if (isMainFloor() && hasWinter()) {
+        if (fy >= mh - GATE1.band && fx >= GATE1.x0 * mw && fx <= GATE1.x1 * mw)
+          go(WINTER_KEY, SPAWNW, '❄️ 겨울왕국으로 들어가는 중…', () => toast('❄️ 겨울왕국에 오신 걸 환영해요! 얼음이라 미끄러워요. 맨 위 길로 올라가면 마을로 돌아가요.'));
+      } else if (isWinterFloor()) {
+        if (fy <= GATEW.band && fx >= GATEW.x0 * mw && fx <= GATEW.x1 * mw)
+          go(1, BACK1, '🏠 마을로 돌아가는 중…');
+      }
+    }
+
+    // 지도 좌표계에서 호출: 출입구 표지(땅 위, 캐릭터 아래)
+    function sign(x, y, text) {
+      const t = performance.now() / 1000;
+      ctx.save();
+      ctx.font = 'bold 17px sans-serif';
+      const w = ctx.measureText(text).width + 28, h = 32, by = y + Math.sin(t * 2.4) * 3;
+      ctx.globalAlpha = 0.9;
+      ctx.fillStyle = 'rgba(30, 70, 120, 0.78)';
+      ctx.beginPath();
+      if (ctx.roundRect) ctx.roundRect(x - w / 2, by - h / 2, w, h, 16); else ctx.rect(x - w / 2, by - h / 2, w, h);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#fff'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(text, x, by + 1);
+      ctx.restore();
+    }
+    function draw() {
+      if (!state.currentMapImg) return;
+      const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
+      if (isMainFloor() && hasWinter()) sign(0.567 * mw, mh - 62, '❄️ 겨울왕국 가는 길 ↓');
+      else if (isWinterFloor()) sign(0.5 * mw, 52, '🏠 마을로 돌아가기 ↑');
+    }
+
+    return { update: update, draw: draw, busy: () => busy, _go: go };
+  })();
+
   function update(dt) {
     if (!state.mapLoaded) return;
     const av = state.avatar;
@@ -3331,7 +3498,7 @@
     }
 
     // [v15.2] 델타타임 기반 이동 제어
-    let nX = av.x, nY = av.y, moved = false;
+    let nX = av.x, nY = av.y, moved = false, gliding = false;
 
     // [v12.8] 영역 감지 실행 (일반 사각형 + 픽셀 오브젝트)
     checkZones();
@@ -3363,6 +3530,14 @@
       // 충돌 체크 및 위치 반영
       const overrideCollision = shiftOn || (av.isGhost && !noPass) || autoMoved; // 길 안내 경로는 이미 벽을 피함
 
+      // [겨울왕국] 얼음 위: 속도가 천천히 붙고, 손을 떼도 한동안 미끄러진다(걷는 동작 없이 미끄러짐)
+      if (ICE.on() && !PORTAL.busy()) {
+        const r = ICE.step(av, vx, vy, dt, overrideCollision);
+        gliding = r.moving && !moved;
+        nX = r.x; nY = r.y; moved = r.moving;
+        av.vx = r.vx; av.vy = r.vy;
+      }
+
       // [v16.0] 맵 밖으로 튕김 방지 (Bound Check) 및 최종 위치 클램핑
       const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
       if (overrideCollision || !isColliding(nX, nY)) {
@@ -3388,7 +3563,7 @@
     }
 
     // [v14.5] 델타타임 기반 프레임 독립적 애니메이션
-    if (moved) {
+    if (moved && !gliding) {
       av.lastMoveTime = Date.now(); // 움직임 감지 시 시간 갱신
       const animSpeed = (av.canSpeed ? 12.0 : 6.0) * dt;
       av.animFrame = (av.animFrame + animSpeed) % 4;
@@ -3459,11 +3634,11 @@
     checkAllSensors();
 
     // [신규] AI봇 순찰 이동 및 근접 감지 로직 업데이트
-    updateAIBot(dt);
-    updateAIBot2(dt);
+    if (isMainFloor()) { updateAIBot(dt); updateAIBot2(dt); } // 겨울왕국에는 챗봇이 없다
     VILLAGERS.update(dt); // [마을 주민]
     VILLAGERS.welcome(dt); // [안내 챗봇] 첫 입장 마중
     SNOW.update(dt); // [눈싸움]
+    PORTAL.update(dt); // [겨울왕국] 출입구
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
     // [시네마 극장] 조명 회전 애니메이션 프레임 업데이트
@@ -4344,7 +4519,7 @@
       const moveX = prevCam ? camX - prevCam[0] : 0, moveY = prevCam ? camY - prevCam[1] : 0;
       prevCam = [camX, camY];
       refresh();
-      const k = isFloor1() ? kind() : null;
+      const k = isFloor1() ? kind() : (isWinterFloor() ? { type: 'snow', heavy: false } : null); // 겨울왕국은 늘 눈
       if (!k) { drops = []; dropsKind = ''; return; }
 
       const snow = k.type === 'snow';
@@ -4357,8 +4532,7 @@
       ctx.save();
       ctx.beginPath(); // 건물 안은 제외하고 그린다
       ctx.rect(0, 0, vW, vH);
-      HOUSE.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](p[0] - camX, p[1] - camY));
-      ctx.closePath();
+      if (isFloor1()) { HOUSE.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](p[0] - camX, p[1] - camY)); ctx.closePath(); }
       ctx.clip('evenodd');
 
       if (!snow) { ctx.fillStyle = 'rgba(35, 55, 85, ' + (k.heavy ? 0.2 : 0.11) + ')'; ctx.fillRect(0, 0, vW, vH); }
@@ -4714,6 +4888,8 @@
     const caps = new Map();   // 맞은 대상(주민 객체·챗봇 객체·내 아바타·'p:접속자ID') → 남은 시간
     const seen = {};          // 접속자별 마지막으로 본 snowAt
     const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
+    const onSnowFloor = () => isFloor1() || isWinterFloor(); // [겨울왕국] 겨울왕국에서도 던질 수 있다
+    let lastFloor = null;
 
     // ── 눈싸움 대회 상태
     const ADMIN = 'admin@light4u.kr', CD = 10, PLAY = 60, SHOW = 15;
@@ -4738,7 +4914,7 @@
       const m = new Date(Date.now() + 9 * 3600000).getUTCMonth() + 1;
       let snowing = false;
       try { const k = SKYFX._state().kind; snowing = !!(k && k.type === 'snow'); } catch (e) { }
-      return m === 12 || m <= 2 || snowing;
+      return m === 12 || m <= 2 || snowing || isWinterFloor();
     }
 
     // 같은 층에 실제로 보이는 다른 접속자
@@ -4756,8 +4932,8 @@
       return { x: t.b.x + 32, y: t.b.y + 90 };
     }
     function targets() {
-      const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v }));
-      [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
+      const out = isFloor1() ? VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v })) : [];
+      if (isFloor1()) [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
       if (!off || gameOn()) Object.keys(state.otherPlayers || {}).forEach(id => {
         const p = livePlayer(id);
         if (p && (!p.snowOff || gameOn())) out.push({ key: 'p:' + id, pid: id });
@@ -4828,7 +5004,7 @@
     }
 
     function throwBall() {
-      if (!isFloor1() || state.isChatting || cool > 0 || !(inSeason() || gameOn())) return;
+      if (!onSnowFloor() || state.isChatting || cool > 0 || !(inSeason() || gameOn())) return;
       const av = state.avatar;
       if (!av) return;
       cool = COOL;
@@ -4882,7 +5058,8 @@
 
     function update(dt) {
       tick(dt);
-      if (!isFloor1()) { balls = []; puffs = []; return; }
+      if (lastFloor !== String(state.currentFloor)) { lastFloor = String(state.currentFloor); balls = []; puffs = []; caps.clear(); spins.clear(); }
+      if (!onSnowFloor()) { balls = []; puffs = []; return; }
       cool -= dt;
       receive();
       const me = state.avatar;
@@ -5065,7 +5242,7 @@
 
     // 지도 좌표계에서 호출(캐릭터 위, 말풍선 아래)
     function draw() {
-      if (!isFloor1()) return;
+      if (!onSnowFloor()) return;
       caps.forEach((left, k) => {
         if (k === state.avatar) { drawCap(k.x + 32, k.y + 8 + (k.jumpY || 0), left); laugh(k.x + 52, k.y + 22 + (k.jumpY || 0)); } // 이름표를 가리지 않게 머리 옆
         else if (typeof k === 'string') {
@@ -5154,37 +5331,33 @@
     ctx.save(); ctx.translate(-camX, -camY);
 
     // 1. Z-Index 1단계: 벽 뒤에 놓인 시설물(분수대·시네마)
-    drawFountain(true);
-    drawCinema(true);
+    const onMain = isMainFloor(); // [겨울왕국] 분수대·시네마·챗봇은 마을(1층)에만 있다
+    if (onMain) { drawFountain(true); drawCinema(true); }
 
     // 2. Z-Index 2단계: 건물 벽, 창문 틀, 난간 등 전경 레이어(foregroundCanvas)를 덮어씌움
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
     GUIDE.draw(); // [길잡이] 남은 길·도착 표시
+    PORTAL.draw(); // [겨울왕국] 출입구 표지
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
       VILLAGERS.draw(true, sort);
       drawOtherPlayers(true, sort);
       OCC.run(state.avatar, () => drawAvatar(true, sort));
-      OCC.run(state.aiBot, () => drawAIBot(true, sort));
-      OCC.run(state.aiBot2, () => drawAIBot2(true, sort));
+      if (onMain) { OCC.run(state.aiBot, () => drawAIBot(true, sort)); OCC.run(state.aiBot2, () => drawAIBot2(true, sort)); }
     });
 
     // 3. Z-Index 3단계: 건물 벽 앞(도로 등)에 서 있는 플레이어들을 최종 렌더링
     VILLAGERS.draw(false, 'behind');
     drawOtherPlayers(false, 'behind');
     drawAvatar(false, 'behind');
-    drawAIBot(false, 'behind');
-    drawAIBot2(false, 'behind');
-    drawFountain(false);
-    drawCinema(false);
+    if (onMain) { drawAIBot(false, 'behind'); drawAIBot2(false, 'behind'); drawFountain(false); drawCinema(false); }
     VILLAGERS.draw(false, 'front');
     drawOtherPlayers(false, 'front');
     drawAvatar(false, 'front');
-    drawAIBot(false, 'front');
-    drawAIBot2(false, 'front');
+    if (onMain) { drawAIBot(false, 'front'); drawAIBot2(false, 'front'); }
 
 
     SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
@@ -5364,7 +5537,7 @@
     }
 
     // 5. 현재 층 및 위치 텍스트 업데이트
-    const floorNames = { '1': '본관 1층', '2': '본관 2층', '3': '별관', 'outside': '야외 광장' };
+    const floorNames = { '1': '본관 1층', '2': '본관 2층', '3': '별관', 'outside': '야외 광장', '겨울왕국': '❄️ 겨울왕국' };
     const curFloor = floorNames[state.currentFloor] || `층: ${state.currentFloor}`;
     const zoneName = state.activeZone ? ` [${state.activeZone.place}]` : "";
     mLoc.innerText = `${curFloor}${zoneName}`;
