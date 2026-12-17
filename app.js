@@ -992,24 +992,105 @@
       else { state.foregroundMask[i / 4] = 0; d[i + 3] = 0; }
     }
     mCtx.putImageData(mData, 0, 0);
-    // 세로줄마다 아래에서 위로 훑어, 이어진 벽 조각의 맨 아래 높이를 기록(2px 이하 틈은 같은 벽)
-    state.fgBase = new Uint16Array(w * h);
-    for (let x = 0; x < w; x++) {
-      let base = 0, gap = 99;
-      for (let y = h - 1; y >= 0; y--) {
-        if (state.foregroundMask[y * w + x] === 1) {
-          if (gap > 2) base = y;
-          state.fgBase[y * w + x] = base;
-          gap = 0;
-        } else gap++;
-      }
-    }
+    state.fgBase = null; state.fgTile = null; // [입체 가림] 깊이는 충돌 지도까지 받은 뒤 applyFgDepth()로 계산
     state.foregroundCanvas = document.createElement('canvas');
     state.foregroundCanvas.width = w; state.foregroundCanvas.height = h;
     const fCtx = state.foregroundCanvas.getContext('2d');
     if (state.currentMapImg) fCtx.drawImage(state.currentMapImg, 0, 0, w, h);
     fCtx.globalCompositeOperation = 'destination-in';
     fCtx.drawImage(maskTemp, 0, 0);
+  }
+
+  /* [입체 가림] 벽면 픽셀마다 "그 물체가 땅에 닿는 높이(깊이)"를 계산한다.
+     - 세로줄의 벽 조각(2px 이하 틈은 이어짐) 맨 아래에 충돌(라인) 지도가 있으면 땅에 닿은 조각
+     - 땅에 닿지 않은 조각(아치 위 간판, 가로등 갓, 처마, 날개 등)은 같은 물체에서 땅에 닿은 조각의 높이를 받는다
+       (양쪽에 있으면 그 사이를 곧게 잇고, 한쪽뿐이면 그 높이)
+     - 캐릭터 발이 이 깊이보다 위(뒤쪽)면 그 픽셀이 캐릭터를 가린다
+     결과: Uint16Array(w*h) — 벽면이 아닌 픽셀은 0 */
+  function buildFgDepth(fg, coll, w, h) {
+    const depth = new Uint16Array(w * h);
+    // ① 세로 조각 모으기
+    const rx = [], rt = [], rb = [], colStart = new Int32Array(w + 1);
+    for (let x = 0; x < w; x++) {
+      colStart[x] = rx.length;
+      let bot = -1, top = -1, gap = 99;
+      for (let y = h - 1; y >= -1; y--) {
+        const on = y >= 0 && fg[y * w + x] === 1;
+        if (on) {
+          if (gap > 2) { if (bot >= 0) { rx.push(x); rt.push(top); rb.push(bot); } bot = y; }
+          top = y; gap = 0;
+        } else gap++;
+      }
+      if (bot >= 0) { rx.push(x); rt.push(top); rb.push(bot); }
+    }
+    colStart[w] = rx.length;
+    const n = rx.length;
+    // 같은 세로줄 조각은 아래에서 위 순서로 쌓였으므로 위→아래 순서로 다시 볼 필요 없음
+    // ② 땅에 닿았는지: 조각 맨 아래 근처(위 40px ~ 아래 25px, 좌우 3px)에 충돌 픽셀
+    const grounded = new Uint8Array(n);
+    if (coll) {
+      for (let i = 0; i < n; i++) {
+        const x0 = Math.max(0, rx[i] - 3), x1 = Math.min(w - 1, rx[i] + 3);
+        const y0 = Math.max(rt[i], rb[i] - 40), y1 = Math.min(h - 1, rb[i] + 25);
+        let g = 0;
+        for (let y = y0; y <= y1 && !g; y++) { const row = y * w; for (let x = x0; x <= x1; x++) if (coll[row + x] === 1) { g = 1; break; } }
+        grounded[i] = g;
+      }
+    }
+    // ③ 이웃 세로줄에서 세로로 겹치는 조각끼리 같은 물체로 묶기
+    const par = new Int32Array(n); for (let i = 0; i < n; i++) par[i] = i;
+    const find = (i) => { while (par[i] !== i) { par[i] = par[par[i]]; i = par[i]; } return i; };
+    for (let x = 1; x < w; x++) {
+      for (let a = colStart[x - 1]; a < colStart[x]; a++) {
+        for (let b = colStart[x]; b < colStart[x + 1]; b++) {
+          if (rt[a] <= rb[b] + 1 && rt[b] <= rb[a] + 1) { const ra = find(a), rbb = find(b); if (ra !== rbb) par[ra] = rbb; }
+        }
+      }
+    }
+    const root = new Int32Array(n); for (let i = 0; i < n; i++) root[i] = find(i);
+    // ④ 깊이 정하기
+    const LIMIT = 900;
+    const near = (i, dir) => { // 같은 물체에서 세로로 겹치는 가장 가까운 땅 닿은 조각
+      for (let d = 1; d <= LIMIT; d++) {
+        const x = rx[i] + dir * d;
+        if (x < 0 || x >= w) return null;
+        let any = false;
+        for (let j = colStart[x]; j < colStart[x + 1]; j++) {
+          if (root[j] !== root[i]) continue;
+          any = true;
+          if (grounded[j] && rt[j] <= rb[i] && rt[i] <= rb[j]) return { d: d, b: rb[j] };
+        }
+        if (!any) return null; // 물체가 끊기면 그만
+      }
+      return null;
+    };
+    for (let i = 0; i < n; i++) {
+      let D = rb[i];
+      if (!grounded[i] && coll) {
+        const L = near(i, -1), R = near(i, 1);
+        if (L && R) D = Math.max(D, Math.round(L.b + (R.b - L.b) * L.d / (L.d + R.d)));
+        else if (L || R) D = Math.max(D, (L || R).b);
+      }
+      const x = rx[i];
+      for (let y = rt[i]; y <= rb[i]; y++) if (fg[y * w + x] === 1) depth[y * w + x] = D;
+    }
+    return depth;
+  }
+
+  // 지금 층의 벽면·충돌 지도로 깊이를 계산하고, 32px 칸마다 가장 깊은 값을 모아 둔다(가림 필요 여부를 빨리 판단)
+  function applyFgDepth() {
+    const m = state.currentMapImg;
+    if (!m || !state.foregroundMask) return;
+    const w = m.width, h = m.height;
+    if (state.foregroundMask.length !== w * h) return;
+    const coll = (state.collisionMask && state.collisionMask.length === w * h) ? state.collisionMask : null;
+    const d = buildFgDepth(state.foregroundMask, coll, w, h);
+    const T = 32, tw = Math.ceil(w / T), th = Math.ceil(h / T), tile = new Uint16Array(tw * th);
+    for (let y = 0; y < h; y++) {
+      const row = y * w, trow = Math.floor(y / T) * tw;
+      for (let x = 0; x < w; x++) { const v = d[row + x]; if (v) { const k = trow + (x >> 5); if (v > tile[k]) tile[k] = v; } }
+    }
+    state.fgBase = d; state.fgTile = tile; state.fgTileW = tw; state.fgTileH = th;
   }
 
   /**
@@ -1197,7 +1278,8 @@
     // [겨울왕국] 떠나는 층의 분석 결과를 보관(돌아올 때 즉시 열기)
     if (state.mapLoaded && state.currentMapImg) {
       floorCache[String(state.currentFloor)] = { img: state.currentMapImg, night: state.isNightMap, coll: state.collisionMask,
-        fgMask: state.foregroundMask, fgCanvas: state.foregroundCanvas, color: state.colorMap, obj: state.objectColorMap };
+        fgMask: state.foregroundMask, fgCanvas: state.foregroundCanvas, color: state.colorMap, obj: state.objectColorMap,
+        fgBase: state.fgBase, fgTile: state.fgTile, fgTileW: state.fgTileW, fgTileH: state.fgTileH };
     }
     state.mapLoaded = false;
     state.currentFloor = f;
@@ -1230,6 +1312,7 @@
       state.currentMapImg = kept.img; state.collisionMask = kept.coll;
       state.foregroundMask = kept.fgMask; state.foregroundCanvas = kept.fgCanvas;
       state.colorMap = kept.color; state.objectColorMap = kept.obj;
+      state.fgBase = kept.fgBase; state.fgTile = kept.fgTile; state.fgTileW = kept.fgTileW; state.fgTileH = kept.fgTileH;
       applySpawn(kept.img);
       state.mapLoaded = true;
       state.avatar.spawnTimer = 2.0;
@@ -1238,7 +1321,7 @@
     }
     // 다른 층의 벽·가림·영역 정보가 남지 않도록 비운다
     state.collisionMask = null; state.foregroundMask = null; state.foregroundCanvas = null;
-    state.colorMap = null; state.objectColorMap = null;
+    state.colorMap = null; state.objectColorMap = null; state.fgBase = null; state.fgTile = null;
     console.log(`🌙 [맵 모드] 현재 시각: ${nowHour}시 | 상시야간(I열): ${isAlwaysNight} | 저녁맵ID(H열): ${cfg.nightId} ➔ ${useNightMap ? '저녁 맵(야간 - 분수대 OFF)' : '낮 맵(주간 - 분수대 ON)'} 로드 (ID: ${activeMapFileId})`);
 
     // 1. 핵심 비주얼(맵 이미지) 우선 로드 (썸네일 직링크 - 초고속)
@@ -1302,6 +1385,7 @@
         pAi.then(aImg => { if (aImg) analyzeAIPathMap(aImg, img.width, img.height); })
       ]);
     }).then(() => {
+      try { applyFgDepth(); } catch (e) { console.warn('[입체 가림] 깊이 계산 실패:', e); }
       // 트리까지 준비된 뒤 화면을 연다. 늦거나 실패해도 8초 뒤에는 입장시킨다
       return Promise.race([pFountain, new Promise(r => setTimeout(r, 8000))]);
     }).then(() => {
@@ -2098,7 +2182,7 @@
       const mapW = state.currentMapImg.width;
       const px = Math.floor(av.x + 32);
       const py = Math.floor(av.y + 90);
-      const isBehind = (state.foregroundMask && state.foregroundMask[py * mapW + px] === 1);
+      const isBehind = OCC.needs(px, py); // [입체 가림] 앞에 놓인 물체가 캐릭터와 겹치면 가림 처리
       if (isBehind !== filterBehind) return;
     }
     const drawY = av.y + av.jumpY;
@@ -2456,7 +2540,7 @@
       if (filterBehind !== null && state.foregroundMask && mapW > 0) {
         const opPx = Math.floor((p.x || 0) + 32);
         const opPy = Math.floor((p.y || 0) + 90);
-        const isBehind = (state.foregroundMask[opPy * mapW + opPx] === 1);
+        const isBehind = OCC.needs(opPx, opPy); // [입체 가림]
         if (isBehind !== filterBehind) return;
       }
 
@@ -3990,7 +4074,7 @@
         if (!v.frames) return;
         const x = v.x - 32, y = v.y - 90;
         if (shouldSkipForFountain(x, y, fountainSort)) return;
-        const behind = !!(state.foregroundMask && state.foregroundMask[Math.floor(v.y) * mapW + Math.floor(v.x)] === 1);
+        const behind = OCC.needs(v.x, v.y); // [입체 가림]
         if (behind !== filterBehind) return;
         const end = behind ? OCC.begin(v.x, v.y) : null;
         const moving = v.path.length && !(v.greet > 0);
@@ -4275,7 +4359,7 @@
       const mapW = state.currentMapImg.width;
       const px = Math.floor(bot.x + 32);
       const py = Math.floor(bot.y + 90);
-      const isBehind = (state.foregroundMask && state.foregroundMask[py * mapW + px] === 1);
+      const isBehind = OCC.needs(px, py); // [입체 가림]
       if (isBehind !== filterBehind) return;
     }
 
@@ -4357,7 +4441,7 @@
       const mapW = state.currentMapImg.width;
       const px = Math.floor(bot.x + 32);
       const py = Math.floor(bot.y + 90);
-      const isBehind = (state.foregroundMask && state.foregroundMask[py * mapW + px] === 1);
+      const isBehind = OCC.needs(px, py); // [입체 가림]
       if (isBehind !== filterBehind) return;
     }
 
@@ -4570,8 +4654,17 @@
     const BW = 300, BH = 300;            // 캐릭터 주변에 따로 그리는 영역(이름표·체력바·광채 포함)
     let off = null, hole = null, image = null, pixels = null;
 
-    const isBehind = (footX, footY) => !!(state.foregroundMask && state.currentMapImg &&
-      state.foregroundMask[Math.floor(footY) * state.currentMapImg.width + Math.floor(footX)] === 1);
+    // 캐릭터 둘레(이름표 포함)에 발보다 앞쪽(깊이가 더 큰) 벽면이 하나라도 있으면 가림 처리가 필요하다
+    function needs(footX, footY) {
+      const t = state.fgTile;
+      if (!t || !state.fgBase) return false;
+      const T = 32, tw = state.fgTileW, th = state.fgTileH, foot = Math.floor(footY);
+      const x0 = Math.max(0, Math.floor((footX - 56) / T)), x1 = Math.min(tw - 1, Math.floor((footX + 56) / T));
+      const y0 = Math.max(0, Math.floor((footY - 160) / T)), y1 = Math.min(th - 1, Math.floor(footY / T));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) if (t[y * tw + x] >= foot) return true;
+      return false;
+    }
+    const isBehind = needs;
 
     // 이후 그리기를 임시 캔버스로 돌리고, 돌려준 함수를 부르면 가려지는 부분을 지워 화면에 얹는다
     function begin(footX, footY) {
@@ -4617,7 +4710,7 @@
       try { fn(); } finally { end(); }
     }
 
-    return { begin: begin, run: run };
+    return { begin: begin, run: run, needs: needs };
   })();
 
   /* ════════════════════════════════════════════════════════════
