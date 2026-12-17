@@ -538,6 +538,28 @@
       this.ready = true;
       if (this.worldVisible || this.entering) this.play();
     },
+    // [겨울왕국] 장소에 맞는 배경음악으로 바꾸기: 듣던 중이면 0.6초 줄였다가 새 곡 재생, 꺼 두었으면 꺼진 채로 곡만 바꿈.
+    //  곡마다 듣던 위치를 기억해 마을로 돌아오면 이어서 재생
+    pos: {},
+    switchTo(fileId) {
+      this.init();
+      if (!this.el || !fileId || this.currentId === fileId) return;
+      const el = this.el, was = this.ready && !el.paused;
+      if (this.currentId) { try { this.pos[this.currentId] = el.currentTime; } catch (e) { } }
+      const go = () => {
+        const wv = this.worldVisible, en = this.entering;
+        this.worldVisible = was; this.entering = false; // 꺼 두었던 사람은 자동 재생하지 않음
+        this.loadFromFileId(fileId);
+        this.worldVisible = wv; this.entering = en && was;
+        el.volume = 0.35;
+        const p = this.pos[fileId];
+        if (p) { const seek = () => { el.removeEventListener('loadedmetadata', seek); try { el.currentTime = p; } catch (e) { } }; el.addEventListener('loadedmetadata', seek); }
+        this.updateIcon();
+      };
+      if (!was) { go(); return; }
+      let v = el.volume;
+      const fade = setInterval(() => { v -= 0.035; if (v <= 0.02) { clearInterval(fade); go(); } else el.volume = v; }, 60);
+    },
     play() {
       this.init();
       if (!this.el || !this.ready) return;
@@ -1269,6 +1291,9 @@
               metaData.bgmConfigs.all.find(x => x.category === '발자국소리');
             if (bgmFileId) BGM.loadFromFileId(bgmFileId); // 정적 스트리밍이라 입장 로딩에 부담 없음
             state.pendingAudio = { bgm: '', foot: (footstepCfg && footstepCfg.fileId) || '' };
+            // [겨울왕국] 배경음악 탭 '겨울왕국 BMG' 행(사용유무 체크) → 겨울왕국에 들어가면 이 곡으로 바뀜
+            const winterBgm = ((metaData.bgmConfigs && metaData.bgmConfigs.all) || []).find(x => String(x.category || '').indexOf('겨울왕국') !== -1);
+            state.bgmIds = { main: bgmFileId || '', winter: (winterBgm && winterBgm.fileId) || '' };
           } catch (e) { console.warn('[BGM] 설정 준비 실패:', e); }
           showWorldLoading();
       };
@@ -3568,6 +3593,7 @@
           }
           ICE.reset();
           setHud();
+          try { const ids = state.bgmIds || {}; BGM.switchTo(isWinterFloor() ? (ids.winter || ids.main) : ids.main); } catch (e) { } // [겨울왕국] 배경음악
           syncMyPosition(true);
           hideVeil();
           if (done) done();
