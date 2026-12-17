@@ -4451,6 +4451,11 @@
   const GUIDE = (function () {
     const EMOTES = ['👋', '😊', '👍', '👏', '❤️', '😂'];
     let walk = null, places = null, panel = null, toastTimer = 0, notices = [];
+    // 방문자 안내 목록에서 뺄 직원 공간(1층영역 장소 이름 그대로)
+    const STAFF_ONLY = new Set(['사무실', '자립지원과 사무실', '원장실', '남자직원 휴게실', '화장실', '주방', '엘리베이터실', '세탁실']);
+    // 주민이 전할 공지 종류(운영/행정·입찰/계약 같은 행정 공지는 뺀다)
+    const NEWS_TYPES = ['소식', '홍보', '채용', '행사', '프로그램'];
+    const isNewsType = n => !n.type || NEWS_TYPES.some(k => String(n.type).indexOf(k) > -1);
 
     const isFloor1 = () => state.currentFloor === 1 || state.currentFloor === '1';
 
@@ -4481,6 +4486,7 @@
           const z = findClosestZone(cm.data[k], cm.data[k + 1], cm.data[k + 2]);
           if (!z || !z.place) continue;
           const name = String(z.place).trim();
+          if (STAFF_ONLY.has(name)) continue; // 직원 공간은 방문자 목록에서 뺀다
           if (!acc.has(name)) acc.set(name, []);
           acc.get(name).push([x, y]);
         }
@@ -4619,13 +4625,13 @@
       if (typeof google === 'undefined' || !google.script) return;
       google.script.run.withSuccessHandler(list => {
         const now = Date.now();
-        (list || []).filter(n => n && n.title && (n.isPinned || (now - new Date(String(n.date).replace(' ', 'T')).getTime()) < 14 * 86400000))
+        (list || []).filter(n => n && n.title && n.type && isNewsType(n) && (n.isPinned || (now - new Date(String(n.date).replace(' ', 'T')).getTime()) < 14 * 86400000))
           .slice(0, 3).forEach(n => notices.push('새 소식이 있어요! 「' + cut(n.title) + '」'));
       }).getNoticeList();
     }
 
     function setMetaNotices(list) {
-      (list || []).slice(0, 3).forEach(n => { if (n && n.title) notices.push('「' + cut(n.title) + '」 소식 들으셨어요?'); });
+      (list || []).filter(n => n && n.title && isNewsType(n)).slice(0, 3).forEach(n => { if (n) notices.push('「' + cut(n.title) + '」 소식 들으셨어요?'); });
     }
 
     // 화면 버튼과 지도 클릭 연결(입장 때 한 번)
