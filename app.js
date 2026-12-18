@@ -4120,6 +4120,21 @@
       v.path = findPath(v, randomCellNear(v, 200, 700));
     }
 
+    // [컬링 응원] 스케이트장 앞쪽(4000 기준 발 위치) 구경 자리
+    const CHEER = [[2614, 1025], [2729, 1081], [2845, 1137], [2960, 1194], [3076, 1250], [3191, 1306]];
+    let curlSimPrev = false;
+    function curlHot() {
+      try { const s = CURL._state(); return !!(s.sim || CURL.busy() || (s.st && s.st.throw && Math.abs(Date.now() - (s.st.throw.at || 0)) < 90000)); } catch (e) { return false; }
+    }
+    function cheerSpot() {
+      const used = here().filter(o => o.mode === 'tocheer' || o.mode === 'cheer').map(o => o.cheerAt);
+      if (used.length >= 5) return null;
+      const free = CHEER.map((c, i) => i).filter(i => used.indexOf(i) < 0);
+      if (!free.length) return null;
+      const i = pick(free), kk = state.currentMapImg.width / 4000;
+      return { i: i, x: CHEER[i][0] * kk, y: CHEER[i][1] * kk };
+    }
+
     // 다음 할 일 정하기
     function decide(v) {
       const r = Math.random();
@@ -4132,6 +4147,21 @@
             if (path.length) { v.mode = 'tofish'; v.fishHole = h; v.path = path; v.hops = 0; return; }
           }
         } catch (e) { }
+      }
+      // [튜브 눈썰매] 가끔 썰매장 꼭대기로 올라가 튜브를 탄다(한 번에 2명까지)
+      if (curKey === WKEY && Math.random() < 0.07 && here().filter(o => o.mode === 'tosled' || o.mode === 'sled').length < 2) {
+        try {
+          const s = SLED.vTop(), path = findPath(v, nearestCell(s.x, s.y));
+          if (path.length) { v.mode = 'tosled'; v.path = path; v.hops = 0; return; }
+        } catch (e) { }
+      }
+      // [컬링 응원] 컬링을 하고 있으면 스케이트장 앞으로 구경 가서 응원한다(평소에도 아주 가끔 구경)
+      if (curKey === WKEY && Math.random() < (curlHot() ? 0.3 : 0.02)) {
+        const s = cheerSpot();
+        if (s) {
+          const path = findPath(v, nearestCell(s.x, s.y));
+          if (path.length) { v.mode = 'tocheer'; v.cheerAt = s.i; v.path = path; v.hops = 0; return; }
+        }
       }
       // 가끔 다른 사람과 구역을 맞바꿔 멀리 이동(구역별 인원은 유지)
       // [겨울왕국] 가끔 출입구로 걸어가 다른 곳(마을 ↔ 겨울왕국)으로 넘어간다
@@ -4165,7 +4195,7 @@
       if (!spots.length) return;
       const spot = pick(spots);
       const c = center(nearestCell(spot[0], spot[1]));
-      const free = here().filter(v => !v.group && !v.zone.room && v.mode !== 'travel' && v.mode !== 'tofish' && v.mode !== 'fishing' && Math.hypot(v.x - c.x, v.y - c.y) < 900);
+      const free = here().filter(v => !v.group && !v.zone.room && v.mode !== 'travel' && v.mode !== 'tofish' && v.mode !== 'fishing' && !/sled|cheer/.test(v.mode) && Math.hypot(v.x - c.x, v.y - c.y) < 900);
       if (free.length < 2) return;
       free.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
       const members = free.slice(0, Math.min(free.length, Math.floor(rand(2, 5))));
@@ -4230,13 +4260,19 @@
         return false;
       });
 
+      if (curKey === WKEY) { // [컬링 응원] 스톤이 멈추면 구경꾼이 함께 환호
+        let simNow = false;
+        try { simNow = !!CURL._state().sim; } catch (e) { }
+        if (curlSimPrev && !simNow) here().forEach(o => { if (o.mode === 'cheer') { o.bubble = pick(['🎉', '👏', '🙌', '😮']); o.bubbleTime = 2; } });
+        curlSimPrev = simNow;
+      }
       newsCool -= dt;
       const me = state.avatar, meX = me.x + 32, meY = me.y + 90;
       here().forEach(v => {
         v.bubbleTime -= dt; v.greetCool -= dt;
         // 내 캐릭터가 다가오면 멈춰 서서 인사
         if (v.reply) { v.reply.t -= dt; if (v.reply.t <= 0) { if (!(v.bubbleTime > 0 && v.bubble.length > 3)) { v.bubble = v.reply.e; v.bubbleTime = 2.5; } v.reply = null; } } // 소식 말풍선은 덮지 않음
-        if (v.greetCool <= 0 && Math.hypot(meX - v.x, meY - v.y) < 85) {
+        if (v.mode !== 'sled' && v.greetCool <= 0 && Math.hypot(meX - v.x, meY - v.y) < 85) { // 썰매 타는 중엔 인사 안 함
           v.greetCool = 20;
           if (newsCool <= 0) { newsCool = 12; v.greet = 6; v.bubble = GUIDE.newsLine(); v.bubbleTime = 6; } // 소식 전하기
           else { v.greet = 2.5; v.bubble = '👋'; v.bubbleTime = 2.5; }
@@ -4246,6 +4282,28 @@
         if (v.path.length) { step(v, dt); return; }
         v.anim = 0;
         if (v.mode === 'travel') { leave(v); return; } // 출입구 도착 → 넘어감
+        if (v.mode === 'tosled') { // [튜브 눈썰매] 꼭대기 도착 → 튜브 타고 내려가기
+          const s = SLED.vTop();
+          if (Math.hypot(s.x - v.x, s.y - v.y) > 70) { v.mode = 'rest'; v.wait = 1; return; }
+          v.mode = 'sled'; SLED.vBegin(v); v.bubble = '😆'; v.bubbleTime = 1.5;
+        }
+        if (v.mode === 'sled') {
+          if (SLED.vStep(v, dt)) return;
+          v.mode = 'rest'; v.wait = rand(1.5, 3); v.bubble = pick(['😆', '🙌', '😄', '🤩']); v.bubbleTime = 2;
+          return;
+        }
+        if (v.mode === 'tocheer') { v.mode = 'cheer'; v.wait = rand(25, 50); v.cheerNext = rand(0.5, 2); } // [컬링 응원] 구경 자리 도착
+        if (v.mode === 'cheer') {
+          const c = CURL._toScreen(560, 0), hot = curlHot(); face(v, c.x, c.y);
+          v.cheerNext -= dt;
+          if (v.cheerNext <= 0) {
+            v.cheerNext = hot ? rand(1.5, 4) : rand(5, 10);
+            if (hot || Math.random() < 0.4) { v.bubble = pick(hot ? ['👏', '🙌', '📣', '😮', '🔥', '🥌'] : ['🥌', '⛸️', '😊']); v.bubbleTime = 1.6; }
+          }
+          v.wait -= hot ? dt : dt * 2; // 경기가 없으면 더 일찍 떠난다
+          if (v.wait <= 0) { v.cheerAt = null; decide(v); }
+          return;
+        }
         if (v.mode === 'tofish') { // [얼음낚시] 구멍 옆 도착
           const s = FISH.stand(v.fishHole);
           if (Math.hypot(s.x - v.x, s.y - v.y) > 40) { v.fishHole = null; v.mode = 'rest'; v.wait = 1; return; }
@@ -7607,6 +7665,34 @@
       }
     }
 
+
+    // ---------- 주민 썰매(VILLAGERS가 부른다) ----------
+    const vr = new Set();
+    const vTop = () => toXY(A0 - 30, -60); // 주민이 걸어 올라올 꼭대기 자리
+    function vBegin(v) {
+      v.sl = { a: A0, c: -200 + Math.random() * 230, va: 40, vc: 0, skill: 0.45 + Math.random() * 0.5, gi: -1, off: 0, out: 0, seen: performance.now() };
+      vr.add(v); v.dir = 'down';
+    }
+    function vStep(v, dt) { // true = 아직 타는 중
+      const s = v.sl;
+      if (!s) { vr.delete(v); return false; }
+      dt = Math.min(dt, 0.05); s.seen = performance.now();
+      if (s.a < AF) {
+        const i = GATES.findIndex(g => g.a > s.a);
+        if (i !== s.gi) { s.gi = i; s.off = Math.random() < s.skill ? (Math.random() - 0.5) * 50 : (Math.random() < 0.5 ? -1 : 1) * (95 + Math.random() * 40); }
+        const tc = (i < 0 ? -40 : GATES[i].c) + s.off, st = s.c < tc - 12 ? 1 : s.c > tc + 12 ? -1 : 0;
+        s.va = Math.min(VMAX * (0.85 + 0.15 * s.skill), s.va + (G - s.va * DRAG) * dt);
+        s.vc += (st * STEER * (0.6 + 0.4 * s.skill) - s.vc * LDAMP) * dt;
+        s.a += s.va * dt; s.c = Math.max(CMIN, Math.min(CMAX, s.c + s.vc * dt));
+      } else {
+        s.out += dt;
+        if (s.out > 0.8) { vr.delete(v); v.sl = null; return false; }
+        s.a += s.va * dt * (1 - s.out / 0.8);
+      }
+      const p = toXY(s.a, s.c); v.x = p.x; v.y = p.y; v.dir = 'down';
+      return true;
+    }
+
     // ---------- 그리기 ----------
     function lineAC(a1, c1, a2, c2) { const p = toXY(a1, c1), q = toXY(a2, c2); ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); ctx.stroke(); }
     function flag(a, c, col) {
@@ -7641,6 +7727,8 @@
         if (!p || id === state.mySessionId || !p.sled || p.floor !== state.currentFloor || p.x === undefined) return;
         out.push({ x: (p.renderX !== undefined ? p.renderX : p.x) + 32, y: (p.renderY !== undefined ? p.renderY : p.y) + 90 });
       });
+      const now = performance.now();
+      vr.forEach(v => { if (!v.sl || now - v.sl.seen > 1500) vr.delete(v); else out.push({ x: v.x, y: v.y }); }); // 썰매 타는 주민
       return out;
     }
     function drawSign() {
@@ -7726,6 +7814,7 @@
 
     return {
       update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me, openBoard: openBoard,
+      vTop: vTop, vBegin: vBegin, vStep: vStep, _vriders: () => vr.size,
       _me: () => me && { phase: me.phase, a: me.a, c: me.c, t: me.t, passed: me.passed.slice(), result: me.result },
       _start: () => toXY(A0, C0), _toXY: toXY, _fromXY: fromXY, _board: b => { board = b; boardDay = kstDay(); }, _rows: rows
     };
