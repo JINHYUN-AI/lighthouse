@@ -7595,7 +7595,7 @@
     display: none !important;
   }
 
-  /* ① 조이스틱: 화면 왼쪽 영역 전체가 조이스틱 자리, 누른 곳에 나타난다 */
+  /* ① 십자 방향키(▲▼◀▶): 왼쪽 아래 고정. 판 위에서 엄지를 미끄러뜨리면 방향이 바뀐다 */
   body.touch-ui #mobile-controls {
     display: block !important;
     position: fixed !important;
@@ -7605,12 +7605,12 @@
   }
   body.touch-ui #joystick-zone {
     position: absolute !important;
-    left: 0 !important;
-    top: 0 !important;
-    bottom: 0 !important;
-    width: 46% !important;
-    height: auto !important;
-    border-radius: 0 !important;
+    left: calc(22px + env(safe-area-inset-left, 0px)) !important;
+    bottom: 16px !important;
+    top: auto !important;
+    width: 204px !important;
+    height: 204px !important;
+    border-radius: 50% !important;
     display: block !important;
     pointer-events: auto !important;
     touch-action: none;
@@ -7618,27 +7618,51 @@
     user-select: none;
     -webkit-touch-callout: none;
   }
-  body.touch-ui #joystick-base {
-    position: absolute !important;
-    left: calc(26px + env(safe-area-inset-left, 0px));
-    bottom: 24px;
-    width: 180px !important;
-    height: 180px !important;
-    background: rgba(20, 25, 35, 0.38) !important;
-    border: 3px solid rgba(255, 255, 255, 0.45) !important;
-    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35), inset 0 0 22px rgba(255, 255, 255, 0.12) !important;
-    opacity: 0.6;
-    transition: opacity 0.15s ease;
+  body.touch-ui #joystick-zone .dpad-ring {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: rgba(30, 32, 38, 0.32);
+    border: 2px solid rgba(255, 255, 255, 0.18);
+    box-shadow: 0 6px 22px rgba(0, 0, 0, 0.3);
   }
-  body.touch-ui #joystick-zone.joy-active #joystick-base {
-    opacity: 1;
-    background: rgba(20, 25, 35, 0.5) !important;
+  body.touch-ui #joystick-zone .dpad-key {
+    position: absolute;
+    width: 70px;
+    height: 70px;
+    border-radius: 18px;
+    background: linear-gradient(180deg, rgba(150, 150, 150, 0.92), rgba(98, 98, 98, 0.92));
+    border: 2px solid rgba(0, 0, 0, 0.35);
+    box-shadow: inset 0 2px 3px rgba(255, 255, 255, 0.45), 0 4px 8px rgba(0, 0, 0, 0.35);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: rgba(40, 40, 40, 0.85);
+    font-size: 26px;
+    line-height: 1;
+    transition: transform 0.06s ease, background 0.06s ease;
+    pointer-events: none;
   }
-  body.touch-ui #joystick-stick {
-    width: 78px !important;
-    height: 78px !important;
-    border: 3px solid rgba(255, 255, 255, 0.95) !important;
-    transition: none !important;
+  body.touch-ui #joystick-zone .dpad-up { left: 67px; top: 6px; }
+  body.touch-ui #joystick-zone .dpad-down { left: 67px; bottom: 6px; }
+  body.touch-ui #joystick-zone .dpad-left { left: 6px; top: 67px; }
+  body.touch-ui #joystick-zone .dpad-right { right: 6px; top: 67px; }
+  body.touch-ui #joystick-zone .dpad-key.on {
+    background: linear-gradient(180deg, rgba(255, 255, 255, 0.95), rgba(190, 200, 215, 0.95));
+    color: #0f172a;
+    transform: scale(0.93);
+  }
+  body.touch-ui #joystick-zone .dpad-center {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 44px;
+    height: 44px;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: rgba(110, 110, 110, 0.85);
+    box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.4);
+    pointer-events: none;
   }
 
   /* ② 행동 버튼: 오른쪽 아래에 큰 F(주 행동)와 둘레의 X·Z·S, 채팅 */
@@ -7647,7 +7671,7 @@
     right: calc(16px + env(safe-area-inset-right, 0px)) !important;
     bottom: 14px !important;
     width: 250px !important;
-    height: 215px !important;
+    height: 200px !important;
     display: block !important;
     pointer-events: none !important;
   }
@@ -7665,11 +7689,14 @@
     -webkit-user-select: none;
     user-select: none;
   }
+  /* F(가장 큼) · J 점프 · S 눈 던지기 · X 발사 · Z 슈퍼 발사 · 💬 채팅 */
   body.touch-ui #m-btn-f { right: 0; bottom: 0; width: 96px !important; height: 96px !important; font-size: 34px !important; }
-  body.touch-ui #m-btn-x { right: 110px; bottom: 4px; width: 68px !important; height: 68px !important; font-size: 24px !important; }
-  body.touch-ui #m-btn-s { right: 12px; bottom: 110px; width: 68px !important; height: 68px !important; font-size: 24px !important; }
-  body.touch-ui #m-btn-z { right: 96px; bottom: 90px; width: 62px !important; height: 62px !important; font-size: 22px !important; }
-  body.touch-ui #m-btn-enter { right: 186px; bottom: 6px; width: 54px !important; height: 54px !important; font-size: 24px !important; }
+  body.touch-ui #m-btn-j { right: 108px; bottom: 2px; width: 70px !important; height: 70px !important; font-size: 26px !important; }
+  body.touch-ui #m-btn-s { right: 12px; bottom: 108px; width: 68px !important; height: 68px !important; font-size: 24px !important; }
+  body.touch-ui #m-btn-x { right: 94px; bottom: 86px; width: 60px !important; height: 60px !important; font-size: 22px !important; }
+  body.touch-ui #m-btn-z { right: 166px; bottom: 132px; width: 54px !important; height: 54px !important; font-size: 20px !important; }
+  body.touch-ui #m-btn-enter { right: 190px; bottom: 6px; width: 52px !important; height: 52px !important; font-size: 22px !important; }
+  body.touch-ui .mobile-btn.pressed { transform: scale(0.88) !important; filter: brightness(0.85) !important; }
 
   /* ③ 위쪽 정리: 음악(맨 오른쪽) · 나가기 · 그 아래 이모티콘·놀이 버튼 */
   body.touch-ui #hud { display: none !important; }
@@ -7749,3 +7776,30 @@
   #mui-rotate .mui-rotate-sub { font-size: 14px; color: rgba(255, 255, 255, 0.7); }
   @keyframes muiRotate { 0%, 30% { transform: rotate(0deg); } 60%, 100% { transform: rotate(90deg); } }
   @media (prefers-reduced-motion: reduce) { #mui-rotate .mui-rotate-icon { animation: none; } }
+
+  /* J(점프) 버튼 색 — 보라 */
+  .btn-action-j {
+    background: radial-gradient(circle at 35% 30%, #a78bfa, #7c3aed 75%);
+    border: 2px solid #a78bfa;
+    border-bottom: 5px solid #5b21b6;
+    box-shadow: 0 6px 18px rgba(124, 58, 237, 0.45), inset 0 2px 5px rgba(255, 255, 255, 0.7);
+    color: #fff;
+  }
+
+  /* 확대·축소 중 "원래 크기" 버튼(위쪽 가운데) */
+  #zoom-reset-chip {
+    display: none;
+    position: absolute;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 10003;
+    padding: 8px 16px;
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    border-radius: 20px;
+    background: rgba(15, 23, 42, 0.82);
+    color: #fff;
+    font: 700 14px "Noto Sans KR", sans-serif;
+    pointer-events: auto;
+    touch-action: manipulation;
+  }

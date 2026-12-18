@@ -294,6 +294,7 @@
     lastFrameTime: 0,
     // [신규] 카메라 오프셋 (마우스 드래그 및 네비게이션 미니맵 클릭 이동용)
     camOffset: { x: 0, y: 0 },
+    zoom: 1, zoomTarget: 1, // [휴대폰 확대·축소] 지도 배율(1 = 기본)
     targetCamOffset: { x: 0, y: 0 },
     isDraggingMap: false,
     dragStart: { x: 0, y: 0 },
@@ -2029,8 +2030,8 @@
         state.dragStart = { x: e.clientX, y: e.clientY };
 
         // 마우스를 끈 만큼 카메라 오프셋 반대 이동 (드래그 감도 적용)
-        state.camOffset.x -= dx;
-        state.camOffset.y -= dy;
+        state.camOffset.x -= dx / (state.zoom || 1);
+        state.camOffset.y -= dy / (state.zoom || 1);
         state.targetCamOffset.x = state.camOffset.x;
         state.targetCamOffset.y = state.camOffset.y;
       });
@@ -3833,6 +3834,7 @@
     // [시네마 극장] 조명 회전 애니메이션 프레임 업데이트
     updateCinema(dt);
 
+    PINCH.step(dt); // [휴대폰 확대·축소] 배율을 천천히 맞춘다
     // [신규] 카메라 오프셋 부드러운 이동 (LERP 보정)
     if (state.camOffset && state.targetCamOffset) {
       const lerpFactor = state.isDraggingMap ? 1.0 : Math.min(1.0, dt * 8); // 드래그 중에는 직관적 반응, 클릭/복귀 시에는 8.0 속도로 부드러운 스무딩
@@ -4978,10 +4980,11 @@
     }
 
     // 화면 좌표계에서 호출
-    function weather(camX, camY, vW, vH) {
+    function weather(camX, camY, vW, vH, Z) {
+      Z = Z || 1;
       const now = performance.now(), dt = Math.min((now - last) / 1000, 0.05);
       last = now;
-      const moveX = prevCam ? camX - prevCam[0] : 0, moveY = prevCam ? camY - prevCam[1] : 0;
+      const moveX = prevCam ? (camX - prevCam[0]) * Z : 0, moveY = prevCam ? (camY - prevCam[1]) * Z : 0;
       prevCam = [camX, camY];
       refresh();
       const k = isFloor1() ? kind() : (isWinterFloor() ? { type: 'snow', heavy: false } : null); // 겨울왕국은 늘 눈
@@ -4997,7 +5000,7 @@
       ctx.save();
       ctx.beginPath(); // 건물 안은 제외하고 그린다
       ctx.rect(0, 0, vW, vH);
-      if (isFloor1()) { HOUSE.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo'](p[0] - camX, p[1] - camY)); ctx.closePath(); }
+      if (isFloor1()) { HOUSE.forEach((p, i) => ctx[i ? 'lineTo' : 'moveTo']((p[0] - camX) * Z, (p[1] - camY) * Z)); ctx.closePath(); }
       ctx.clip('evenodd');
 
       if (!snow) { ctx.fillStyle = 'rgba(35, 55, 85, ' + (k.heavy ? 0.2 : 0.11) + ')'; ctx.fillRect(0, 0, vW, vH); }
@@ -5563,8 +5566,9 @@
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
       wrap.addEventListener('click', e => {
         if (e.target !== wrap || state.isChatting || !state.cam) return;
-        const r = wrap.getBoundingClientRect();
-        goTo(state.cam.x + e.clientX - r.left, state.cam.y + e.clientY - r.top, '');
+        if (state.pinching || Date.now() - (state.pinchEndAt || 0) < 400) return; // 두 손가락 확대·축소 직후는 무시
+        const r = wrap.getBoundingClientRect(), zc = state.cam.z || 1;
+        goTo(state.cam.x + (e.clientX - r.left) / zc, state.cam.y + (e.clientY - r.top) / zc, '');
         if (panel) panel.style.display = 'none';
       });
       window.addEventListener('keydown', e => {
@@ -8609,18 +8613,20 @@
     if (bgCtx) bgCtx.clearRect(0, 0, vW, vH);
     ctx.clearRect(0, 0, vW, vH);
 
-    const camX = Math.max(0, Math.min(state.currentMapImg.width - vW, state.avatar.x - vW / 2 + 32 + (state.camOffset ? state.camOffset.x : 0)));
-    const camY = Math.max(0, Math.min(state.currentMapImg.height - vH, state.avatar.y - vH / 2 + 48 + (state.camOffset ? state.camOffset.y : 0)));
-    state.cam = { x: camX, y: camY }; // [길잡이] 지도 클릭 위치 계산용
+    // [휴대폰 확대·축소] Z = 지도 배율. sW·sH = 지금 화면에 보이는 지도 넓이(버튼 등 화면 장치는 배율과 무관)
+    const Z = state.zoom || 1, sW = vW / Z, sH = vH / Z;
+    const camX = Math.max(0, Math.min(state.currentMapImg.width - sW, state.avatar.x - sW / 2 + 32 + (state.camOffset ? state.camOffset.x : 0)));
+    const camY = Math.max(0, Math.min(state.currentMapImg.height - sH, state.avatar.y - sH / 2 + 48 + (state.camOffset ? state.camOffset.y : 0)));
+    state.cam = { x: camX, y: camY, z: Z, w: sW, h: sH }; // [길잡이] 지도 클릭 위치 계산용
 
     // [v12.5] 원경 배경 분리 렌더링
     if (bgCtx) {
-      bgCtx.save(); bgCtx.translate(-camX, -camY);
+      bgCtx.save(); bgCtx.scale(Z, Z); bgCtx.translate(-camX, -camY);
       bgCtx.drawImage(state.currentMapImg, 0, 0);
       bgCtx.restore();
     }
 
-    ctx.save(); ctx.translate(-camX, -camY);
+    ctx.save(); ctx.scale(Z, Z); ctx.translate(-camX, -camY);
 
     // 1. Z-Index 1단계: 벽 뒤에 놓인 시설물(분수대·시네마)
     const onMain = isMainFloor(); // [겨울왕국] 분수대·시네마·챗봇은 마을(1층)에만 있다
@@ -8630,7 +8636,7 @@
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
-    try { ICEFX.draw(camX, camY, vW, vH); } catch (e) { } // [겨울왕국] 얼음 조각상 움직임·윤기
+    try { ICEFX.draw(camX, camY, sW, sH); } catch (e) { } // [겨울왕국] 얼음 조각상 움직임·윤기
     GUIDE.draw(); // [길잡이] 남은 길·도착 표시
     PORTAL.draw(); // [겨울왕국] 출입구 표지
     try { FISH.drawUnder(); } catch (e) { } // [같이 낚시] 낚시왕 게시판·직접 뚫은 구멍
@@ -8662,7 +8668,7 @@
     try { SLED.draw(); } catch (e) { } // [튜브 눈썰매] 튜브 앞쪽·안내
     try { TOUR.draw(); } catch (e) { } // [조각상 스탬프 투어] 깨어나기·플래시·안내
     try { SMAN.draw(); } catch (e) { } // [눈사람] 앞쪽 눈덩이·안내
-    SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
+    SKYFX.lights(camX, camY, sW, sH); // [하늘 연출] 밤 불빛·등대 빛
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
     if (state.avatar.isFiring) drawJangPung(state.avatar.x, state.avatar.y + state.avatar.jumpY, state.avatar.fireDirection, state.avatar.fireType);
@@ -8688,7 +8694,7 @@
 
     ctx.restore();
 
-    SKYFX.weather(camX, camY, vW, vH); // [하늘 연출] 눈·비
+    SKYFX.weather(camX, camY, vW, vH, Z); // [하늘 연출] 눈·비
 
     // [v35.5] 미니맵 업데이트 호출
     updateMiniMap();
@@ -8778,13 +8784,14 @@
     // 4. [신규] 현재 화면 시야 범위 (뷰포트) 미니맵 표시
     const vW = state.vpW || window.innerWidth;
     const vH = state.vpH || window.innerHeight;
-    const curCamX = Math.max(0, Math.min(state.currentMapImg.width - vW, state.avatar.x - vW / 2 + 32 + (state.camOffset ? state.camOffset.x : 0)));
-    const curCamY = Math.max(0, Math.min(state.currentMapImg.height - vH, state.avatar.y - vH / 2 + 48 + (state.camOffset ? state.camOffset.y : 0)));
+    const zm = state.zoom || 1, seenW = vW / zm, seenH = vH / zm; // [휴대폰 확대·축소] 보이는 지도 넓이
+    const curCamX = Math.max(0, Math.min(state.currentMapImg.width - seenW, state.avatar.x - seenW / 2 + 32 + (state.camOffset ? state.camOffset.x : 0)));
+    const curCamY = Math.max(0, Math.min(state.currentMapImg.height - seenH, state.avatar.y - seenH / 2 + 48 + (state.camOffset ? state.camOffset.y : 0)));
 
     const vpX = offsetX + curCamX * scale;
     const vpY = offsetY + curCamY * scale;
-    const vpW_mini = vW * scale;
-    const vpH_mini = vH * scale;
+    const vpW_mini = seenW * scale;
+    const vpH_mini = seenH * scale;
 
     mCtx.strokeStyle = "rgba(0, 242, 255, 0.85)";
     mCtx.lineWidth = 1.5;
@@ -9011,141 +9018,162 @@
     return { enter: enter, isOn: () => on };
   })();
 
+  /* ════════════════════════════════════════════════════════════
+     [휴대폰 최적화 2026-12-19] 두 손가락 확대·축소(지도만)
+     - 지도 위에서 엄지·검지를 벌리면 커지고 좁히면 작아진다. 천천히 따라간다
+     - 버튼·방향키·미니맵 같은 화면 장치는 그대로(지도 캔버스만 확대)
+     - 확대 중에는 "🔍 원래 크기" 버튼으로 되돌린다
+  ════════════════════════════════════════════════════════════ */
+  const PINCH = (function () {
+    const MIN = 0.6, MAX = 1.8;
+    let d0 = 0, z0 = 1, active = false, chip = null, inited = false;
+    const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+    const onMap = (t, wrap) => t.target === wrap || (t.target && (t.target.tagName === 'CANVAS'));
+    // 지도보다 크게 보이지 않도록 최소 배율을 지도 크기에 맞춘다
+    function minZoom() {
+      const m = state.currentMapImg, vW = state.vpW || innerWidth, vH = state.vpH || innerHeight;
+      if (!m) return MIN;
+      return Math.max(MIN, vW / m.width, vH / m.height);
+    }
+    function setTarget(z) {
+      state.zoomTarget = Math.max(minZoom(), Math.min(MAX, z));
+      showChip();
+    }
+    function showChip() {
+      if (!chip) {
+        chip = document.createElement('button');
+        chip.type = 'button'; chip.id = 'zoom-reset-chip';
+        chip.addEventListener('click', e => { e.stopPropagation(); state.zoomTarget = 1; showChip(); });
+        const wrap = document.getElementById('world-container');
+        if (wrap) wrap.appendChild(chip);
+      }
+      const z = state.zoomTarget || 1;
+      chip.textContent = '🔍 ' + Math.round(z * 100) + '% · 원래 크기';
+      chip.style.display = Math.abs(z - 1) < 0.02 ? 'none' : 'block';
+    }
+    function init() {
+      if (inited) return;
+      const wrap = document.getElementById('world-container');
+      if (!wrap) return;
+      inited = true;
+      wrap.addEventListener('touchstart', e => {
+        if (e.touches.length === 2 && onMap(e.touches[0], wrap) && onMap(e.touches[1], wrap)) {
+          active = true; d0 = dist(e.touches[0], e.touches[1]) || 1; z0 = state.zoomTarget || state.zoom || 1;
+          state.pinching = true;
+          e.preventDefault();
+        }
+      }, { passive: false });
+      wrap.addEventListener('touchmove', e => {
+        if (!active || e.touches.length < 2) return;
+        e.preventDefault();
+        setTarget(z0 * dist(e.touches[0], e.touches[1]) / d0);
+      }, { passive: false });
+      const end = e => {
+        if (!active || e.touches.length >= 2) return;
+        active = false;
+        // 손을 뗀 직후의 톡(클릭)이 "걸어가기"로 잘못 처리되지 않게 잠깐 막는다
+        state.pinchEndAt = Date.now();
+        setTimeout(() => { state.pinching = false; }, 350);
+      };
+      wrap.addEventListener('touchend', end, { passive: false });
+      wrap.addEventListener('touchcancel', end, { passive: false });
+    }
+    // 매 프레임: 목표 배율로 천천히 다가간다
+    function step(dt) {
+      const t = state.zoomTarget || 1, z = state.zoom || 1;
+      if (Math.abs(t - z) < 0.002) { state.zoom = t; return; }
+      state.zoom = z + (t - z) * Math.min(1, dt * 7);
+    }
+    return { init: init, step: step };
+  })();
+
   /**
    * [v15.0] 모바일 가상 컨트롤러 엔진
    */
   function initMobileControls() {
     const zone = document.getElementById('joystick-zone');
-    const base = document.getElementById('joystick-base');
-    const stick = document.getElementById('joystick-stick');
-    if (!zone || !base || !stick) return;
+    if (!zone) return;
 
-    /* [휴대폰 최적화 2026-12-19] 터치한 자리에 나타나는 큰 조이스틱
-       - 화면 왼쪽 영역 아무 곳이나 누르면 그 자리에 조이스틱이 생기고, 손을 떼면 왼쪽 아래 기본 자리로 돌아간다
-       - 다른 손가락(버튼 누르기)과 섞이지 않도록 처음 누른 손가락만 따라간다
-       - 짧게 톡 누르고 떼면(끌지 않으면) 기존처럼 "그곳으로 걸어가기"로 처리한다 */
-    let touchId = null, origin = null, startAt = 0, moved = false;
-    const R = () => base.offsetWidth / 2 || 90;
-    const setKeys = (dx, dy) => {
-      const dead = R() * 0.22;
-      state.keys['ArrowUp'] = dy < -dead;
-      state.keys['ArrowDown'] = dy > dead;
-      state.keys['ArrowLeft'] = dx < -dead;
-      state.keys['ArrowRight'] = dx > dead;
+    /* [휴대폰 최적화 2026-12-19] 십자 방향키(▲▼◀▶)
+       - 방향키 판 위에서 엄지를 미끄러뜨리면 누른 방향으로 바뀐다(대각선 사이는 두 방향 동시)
+       - 처음 누른 손가락만 따라간다(오른쪽 버튼과 동시에 누를 수 있음) */
+    zone.innerHTML = '<div class="dpad-ring"></div>'
+      + '<div class="dpad-key dpad-up" data-k="ArrowUp"><span>▲</span></div>'
+      + '<div class="dpad-key dpad-down" data-k="ArrowDown"><span>▼</span></div>'
+      + '<div class="dpad-key dpad-left" data-k="ArrowLeft"><span>◀</span></div>'
+      + '<div class="dpad-key dpad-right" data-k="ArrowRight"><span>▶</span></div>'
+      + '<div class="dpad-center"></div>';
+    const DIRS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'];
+    const keyEls = {};
+    zone.querySelectorAll('.dpad-key').forEach(el => { keyEls[el.dataset.k] = el; });
+    let padId = null;
+    const setDir = (on) => {
+      DIRS.forEach(k => {
+        const v = on.indexOf(k) > -1;
+        state.keys[k] = v;
+        if (keyEls[k]) keyEls[k].classList.toggle('on', v);
+      });
     };
-    const clearKeys = () => { state.keys['ArrowUp'] = state.keys['ArrowDown'] = state.keys['ArrowLeft'] = state.keys['ArrowRight'] = false; };
-    const findTouch = (list) => { for (let i = 0; i < list.length; i++) if (list[i].identifier === touchId) return list[i]; return null; };
-    const placeBase = (cx, cy) => {
-      const zr = zone.getBoundingClientRect(), r = R();
-      // 조이스틱이 화면 밖으로 잘리지 않게 안쪽으로 당긴다
-      const x = Math.max(zr.left + r + 4, Math.min(zr.right - r - 4, cx));
-      const y = Math.max(zr.top + r + 4, Math.min(zr.bottom - r - 4, cy));
-      base.style.left = (x - zr.left - r) + 'px';
-      base.style.top = (y - zr.top - r) + 'px';
-      base.style.right = 'auto'; base.style.bottom = 'auto';
-      return { x: x, y: y };
+    const dirFrom = (cx, cy) => {
+      const r = zone.getBoundingClientRect();
+      const dx = cx - (r.left + r.width / 2), dy = cy - (r.top + r.height / 2);
+      if (Math.sqrt(dx * dx + dy * dy) < r.width * 0.09) return []; // 가운데는 멈춤
+      const a = Math.atan2(dy, dx) * 180 / Math.PI; // 오른쪽 0°, 아래 90°
+      const sec = Math.round(((a + 360) % 360) / 45) % 8; // 8방향
+      return [['ArrowRight'], ['ArrowRight', 'ArrowDown'], ['ArrowDown'], ['ArrowDown', 'ArrowLeft'],
+        ['ArrowLeft'], ['ArrowLeft', 'ArrowUp'], ['ArrowUp'], ['ArrowUp', 'ArrowRight']][sec];
     };
-    const moveStick = (dx, dy) => {
-      const r = R(), d = Math.sqrt(dx * dx + dy * dy), k = d > r ? r / d : 1;
-      stick.style.left = (50 + (dx * k) / (2 * r) * 100) + '%';
-      stick.style.top = (50 + (dy * k) / (2 * r) * 100) + '%';
-    };
-    const resetBase = () => {
-      base.style.left = ''; base.style.top = ''; base.style.right = ''; base.style.bottom = '';
-      stick.style.left = '50%'; stick.style.top = '50%';
-      zone.classList.remove('joy-active');
-    };
-
+    const pick = (list) => { for (let i = 0; i < list.length; i++) if (list[i].identifier === padId) return list[i]; return null; };
     zone.addEventListener('touchstart', (e) => {
-      if (touchId !== null) return;
-      if (state.isChatting) return;
+      e.preventDefault();
+      if (padId !== null || state.isChatting) return;
       const t = e.changedTouches[0];
-      e.preventDefault();
-      touchId = t.identifier; startAt = Date.now(); moved = false;
-      origin = placeBase(t.clientX, t.clientY);
-      origin.tx = t.clientX; origin.ty = t.clientY;
-      zone.classList.add('joy-active');
-      moveStick(t.clientX - origin.x, t.clientY - origin.y);
+      padId = t.identifier;
+      setDir(dirFrom(t.clientX, t.clientY));
     }, { passive: false });
-
     zone.addEventListener('touchmove', (e) => {
-      const t = findTouch(e.changedTouches);
-      if (!t || !origin) return;
+      const t = pick(e.changedTouches);
+      if (!t) return;
       e.preventDefault();
-      const dx = t.clientX - origin.x, dy = t.clientY - origin.y;
-      if (Math.abs(t.clientX - origin.tx) + Math.abs(t.clientY - origin.ty) > 10) moved = true;
-      moveStick(dx, dy);
-      if (moved && !state.isChatting) setKeys(dx, dy);
+      setDir(state.isChatting ? [] : dirFrom(t.clientX, t.clientY));
     }, { passive: false });
+    const padEnd = (e) => { if (!pick(e.changedTouches)) return; padId = null; setDir([]); };
+    zone.addEventListener('touchend', padEnd, { passive: false });
+    zone.addEventListener('touchcancel', padEnd, { passive: false });
+    window.addEventListener('blur', () => { padId = null; setDir([]); });
 
-    const stopTouch = (e) => {
-      const t = e ? findTouch(e.changedTouches) : null;
-      if (e && !t) return;
-      const tap = t && !moved && Date.now() - startAt < 300;
-      touchId = null; origin = null;
-      clearKeys(); resetBase();
-      if (tap) {
-        // 톡 누르기 = 그 자리로 걸어가기(지도 클릭과 같은 동작)
-        const wc = document.getElementById('world-container');
-        if (wc) wc.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: t.clientX, clientY: t.clientY }));
-      }
+    /* 행동 버튼 = PC 키보드와 똑같이 동작 (S 눈 던지기, J 점프=스페이스, X·Z 발사, F 상호작용)
+       → 낚시 챔질·컬링 던지기·썰매 출발처럼 스페이스를 쓰는 놀이도 J로 된다 */
+    const pressKey = (btn, code, key) => {
+      if (!btn) return;
+      let held = false;
+      const down = (e) => {
+        if (e) e.preventDefault();
+        if (held) return;
+        held = true; btn.classList.add('pressed');
+        window.dispatchEvent(new KeyboardEvent('keydown', { code: code, key: key, bubbles: true }));
+      };
+      const up = (e) => {
+        if (e) e.preventDefault();
+        if (!held) return;
+        held = false; btn.classList.remove('pressed');
+        window.dispatchEvent(new KeyboardEvent('keyup', { code: code, key: key, bubbles: true }));
+      };
+      btn.addEventListener('touchstart', down, { passive: false });
+      btn.addEventListener('touchend', up, { passive: false });
+      btn.addEventListener('touchcancel', up, { passive: false });
+      btn.addEventListener('mousedown', down);
+      btn.addEventListener('mouseup', up);
+      btn.addEventListener('mouseleave', up);
     };
-    zone.addEventListener('touchend', stopTouch, { passive: false });
-    zone.addEventListener('touchcancel', stopTouch, { passive: false });
-    window.addEventListener('blur', () => { if (touchId !== null) { touchId = null; origin = null; clearKeys(); resetBase(); } });
-
-    // 액션 버튼 리스너 - [S(점프), Z(슈퍼발사), X(일반발사), F(상호작용), 💬(채팅)]
-    const btnS = document.getElementById('m-btn-s');
-    const btnZ = document.getElementById('m-btn-z');
-    const btnX = document.getElementById('m-btn-x');
-    const btnF = document.getElementById('m-btn-f');
+    pressKey(document.getElementById('m-btn-s'), 'KeyS', 's');
+    pressKey(document.getElementById('m-btn-j'), 'Space', ' ');
+    pressKey(document.getElementById('m-btn-x'), 'KeyX', 'x');
+    pressKey(document.getElementById('m-btn-z'), 'KeyZ', 'z');
+    pressKey(document.getElementById('m-btn-f'), 'KeyF', 'f');
     const btnEnter = document.getElementById('m-btn-enter');
 
-    // S 버튼: 스페이스바(Space) 점프 기능 바인딩
-    if (btnS) {
-      const startJump = (e) => {
-        if (e) e.preventDefault();
-        state.keys['Space'] = true;
-      };
-      const stopJump = (e) => {
-        if (e) e.preventDefault();
-        state.keys['Space'] = false;
-      };
-      btnS.addEventListener('touchstart', startJump, { passive: false });
-      btnS.addEventListener('touchend', stopJump, { passive: false });
-      btnS.addEventListener('touchcancel', stopJump, { passive: false });
-      btnS.addEventListener('mousedown', startJump);
-      btnS.addEventListener('mouseup', stopJump);
-      btnS.addEventListener('mouseleave', stopJump);
-    }
-
-    // Z 버튼: 슈퍼 화염 발사
-    if (btnZ) {
-      btnZ.onclick = (e) => {
-        if (e) e.preventDefault();
-        if (state.avatar && state.avatar.canSuperFire) {
-          startFireAction('flaming');
-        }
-      };
-    }
-
-    // X 버튼: 일반 발사
-    if (btnX) {
-      btnX.onclick = (e) => {
-        if (e) e.preventDefault();
-        if (state.avatar && state.avatar.canFire) {
-          startFireAction('normal');
-        }
-      };
-    }
-
-    // F 버튼: 상호작용
-    if (btnF) {
-      btnF.onclick = (e) => {
-        if (e) e.preventDefault();
-        handleInteraction();
-      };
-    }
+    PINCH.init();
 
     // 💬(엔터) 버튼: 채팅 열기/전송
     if (btnEnter) {
