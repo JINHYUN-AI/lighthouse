@@ -4847,7 +4847,9 @@
       const k = m.width / 4000, t = performance.now() / 1000;
       const seen = (x, y, r) => x + r > camX && x - r < camX + vW && y + r > camY && y - r < camY + vH;
       const put = (img, x, y, r, a) => { x *= k; y *= k; r *= k; if (!seen(x, y, r) || a <= 0) return; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(img, x - r, y - r, r * 2, r * 2); };
-      const kst = new Date(Date.now() + 9 * 3600000).getUTCHours(), night = kst >= 18 || kst < 6;
+      // [겨울왕국 낮 고정] 겨울왕국은 시간과 상관없이 항상 낮처럼 밝게 보인다(국장님 결정 2026-12-18). 다시 저녁 분위기를 쓰려면 false로 바꾼다.
+      const WINTER_ALWAYS_DAY = true;
+      const kst = new Date(Date.now() + 9 * 3600000).getUTCHours(), night = !WINTER_ALWAYS_DAY && (kst >= 18 || kst < 6);
       ctx.save();
       // 밤(18~06시)에는 겨울왕국에 따뜻한 저녁빛(와인빛 어둠)을 깔고, 노란 불빛이 넓게 번지게 한다 (2026-12-18: 차가운 푸른빛 → 따뜻한 어둠)
       if (night) { ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(55, 8, 28, 0.50)'; ctx.fillRect(camX, camY, vW, vH); }
