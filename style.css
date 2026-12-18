@@ -7580,3 +7580,172 @@
     line-height: 1.4;
     text-align: center;
   }
+
+  /* ==========================================================================
+     [휴대폰 최적화 2026-12-19] 메타버스 터치 화면 전용 (body.touch-ui = 메타버스에 들어온 터치 기기)
+     - 화면 기준 맞춤은 app.js MOBILE_UI (휴대폰 가로 = 세로 480px 기준)
+     - PC 화면에는 적용되지 않는다
+     ========================================================================== */
+
+  /* 메타버스 안에서는 홈페이지 전용 버튼을 숨긴다(PC 포함): 퀵메뉴·홈페이지 음악·맨 위로·점 네비 */
+  body.metaverse-active #quick-menu-nav,
+  body.metaverse-active #homepage-bgm-btn,
+  body.metaverse-active #scrollTopBtn,
+  body.metaverse-active #side-dots-nav {
+    display: none !important;
+  }
+
+  /* ① 조이스틱: 화면 왼쪽 영역 전체가 조이스틱 자리, 누른 곳에 나타난다 */
+  body.touch-ui #mobile-controls {
+    display: block !important;
+    position: fixed !important;
+    inset: 0 !important;
+    padding: 0 !important;
+    pointer-events: none !important;
+  }
+  body.touch-ui #joystick-zone {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    bottom: 0 !important;
+    width: 46% !important;
+    height: auto !important;
+    border-radius: 0 !important;
+    display: block !important;
+    pointer-events: auto !important;
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  body.touch-ui #joystick-base {
+    position: absolute !important;
+    left: calc(26px + env(safe-area-inset-left, 0px));
+    bottom: 24px;
+    width: 180px !important;
+    height: 180px !important;
+    background: rgba(20, 25, 35, 0.38) !important;
+    border: 3px solid rgba(255, 255, 255, 0.45) !important;
+    box-shadow: 0 6px 24px rgba(0, 0, 0, 0.35), inset 0 0 22px rgba(255, 255, 255, 0.12) !important;
+    opacity: 0.6;
+    transition: opacity 0.15s ease;
+  }
+  body.touch-ui #joystick-zone.joy-active #joystick-base {
+    opacity: 1;
+    background: rgba(20, 25, 35, 0.5) !important;
+  }
+  body.touch-ui #joystick-stick {
+    width: 78px !important;
+    height: 78px !important;
+    border: 3px solid rgba(255, 255, 255, 0.95) !important;
+    transition: none !important;
+  }
+
+  /* ② 행동 버튼: 오른쪽 아래에 큰 F(주 행동)와 둘레의 X·Z·S, 채팅 */
+  body.touch-ui #mobile-actions {
+    position: absolute !important;
+    right: calc(16px + env(safe-area-inset-right, 0px)) !important;
+    bottom: 14px !important;
+    width: 250px !important;
+    height: 215px !important;
+    display: block !important;
+    pointer-events: none !important;
+  }
+  body.touch-ui .mobile-action-grid {
+    display: block !important;
+    position: absolute !important;
+    inset: 0 !important;
+  }
+  body.touch-ui .mobile-btn {
+    position: absolute !important;
+    pointer-events: auto !important;
+    border-radius: 50% !important;
+    font-weight: 900 !important;
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+  body.touch-ui #m-btn-f { right: 0; bottom: 0; width: 96px !important; height: 96px !important; font-size: 34px !important; }
+  body.touch-ui #m-btn-x { right: 110px; bottom: 4px; width: 68px !important; height: 68px !important; font-size: 24px !important; }
+  body.touch-ui #m-btn-s { right: 12px; bottom: 110px; width: 68px !important; height: 68px !important; font-size: 24px !important; }
+  body.touch-ui #m-btn-z { right: 96px; bottom: 90px; width: 62px !important; height: 62px !important; font-size: 22px !important; }
+  body.touch-ui #m-btn-enter { right: 186px; bottom: 6px; width: 54px !important; height: 54px !important; font-size: 24px !important; }
+
+  /* ③ 위쪽 정리: 음악(맨 오른쪽) · 나가기 · 그 아래 이모티콘·놀이 버튼 */
+  body.touch-ui #hud { display: none !important; }
+  body.touch-ui #hud-bgm-btn {
+    top: 10px !important;
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    width: 44px !important;
+    height: 44px !important;
+  }
+  body.touch-ui #meta-exit-trigger {
+    top: 10px !important;
+    right: calc(64px + env(safe-area-inset-right, 0px)) !important;
+    bottom: auto !important;
+    height: 44px !important;
+    box-sizing: border-box !important;
+    padding: 4px 12px !important;
+  }
+  body.touch-ui #guide-bar {
+    top: 62px !important;
+    right: calc(12px + env(safe-area-inset-right, 0px)) !important;
+    transform: none !important;
+    max-height: calc(100% - 300px);
+    overflow-y: auto;
+  }
+  body.touch-ui #guide-bar:not(.gb-open) > button:not(.gb-toggle) { display: none !important; }
+  body.touch-ui #guide-bar.gb-open {
+    display: grid !important;
+    grid-template-columns: repeat(4, 44px);
+    max-height: calc(100% - 80px);
+    z-index: 10002 !important;
+  }
+  body.touch-ui #guide-bar > button {
+    width: 44px !important;
+    height: 44px !important;
+    font-size: 22px !important;
+  }
+  body.touch-ui #guide-bar .gb-toggle {
+    background: rgba(14, 165, 233, 0.6) !important;
+    grid-column: 4;
+  }
+
+  /* ④ 미니맵: 작게(누르면 기존처럼 접고 펼치기) */
+  body.touch-ui #meta-top-ui-group {
+    top: 10px !important;
+    left: calc(10px + env(safe-area-inset-left, 0px)) !important;
+  }
+  body.touch-ui #meta-mini-map-wrap {
+    width: 170px !important;
+    padding: 8px !important;
+    gap: 4px !important;
+    border-radius: 14px !important;
+  }
+  body.touch-ui #meta-mini-map-wrap .mini-map-header { display: none !important; }
+  body.touch-ui #mini-map-canvas { width: 100% !important; height: auto !important; }
+  body.touch-ui #mini-map-location-text { font-size: 11px !important; }
+  body.touch-ui #meta-mini-map-wrap.minimized { transform: translateX(-160px) !important; }
+
+  /* ⑤ 세로 화면 안내 */
+  #mui-rotate { display: none; }
+  body.touch-ui.mui-portrait #mui-rotate {
+    display: flex;
+    position: fixed;
+    inset: 0;
+    z-index: 2147483000;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px;
+    text-align: center;
+    background: rgba(8, 12, 22, 0.96);
+    color: #fff;
+    font-family: "Noto Sans KR", sans-serif;
+  }
+  #mui-rotate .mui-rotate-icon { font-size: 64px; animation: muiRotate 2.2s ease-in-out infinite; }
+  #mui-rotate .mui-rotate-title { font-size: 22px; font-weight: 800; }
+  #mui-rotate .mui-rotate-sub { font-size: 14px; color: rgba(255, 255, 255, 0.7); }
+  @keyframes muiRotate { 0%, 30% { transform: rotate(0deg); } 60%, 100% { transform: rotate(90deg); } }
+  @media (prefers-reduced-motion: reduce) { #mui-rotate .mui-rotate-icon { animation: none; } }

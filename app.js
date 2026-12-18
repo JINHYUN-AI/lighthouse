@@ -1236,8 +1236,7 @@
     const proceedToLoad = () => {
     // [모바일 최적화] 메타버스 진입 시 뷰포트를 device-width로 전환
       document.body.classList.add('metaverse-active');
-      const vp = document.getElementById('viewport-meta') || document.querySelector('meta[name="viewport"]');
-      if (vp) vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+      MOBILE_UI.enter(); // [휴대폰 최적화] 터치 기기: 가로 화면 기준 맞춤·세로 안내 (PC는 기존과 같음)
 
       // [수정] 메타버스 진입 팝업 공지 호출 (안정성을 위해 100ms 지연 호출)
       if (!state.noticeChecked) {
@@ -5548,6 +5547,17 @@
       try { SLED.mount(btn); } catch (err) { console.warn('[튜브 눈썰매] 준비 실패:', err); }
       try { TOUR.mount(btn); } catch (err) { console.warn('[스탬프 투어] 준비 실패:', err); }
       try { SMAN.mount(btn); } catch (err) { console.warn('[눈사람] 준비 실패:', err); }
+      // [휴대폰 최적화] 터치 화면에서는 이모티콘·놀이 버튼을 한 버튼으로 접어 두고, 누르면 펼친다(하나 고르면 다시 접힘)
+      if (document.body.classList.contains('touch-ui')) {
+        const tg = document.createElement('button');
+        tg.type = 'button'; tg.className = 'gb-toggle'; tg.textContent = '😊'; tg.title = '이모티콘·놀이 버튼 열기';
+        tg.addEventListener('click', e => { e.stopPropagation(); const open = bar.classList.toggle('gb-open'); tg.textContent = open ? '✕' : '😊'; tg.blur(); });
+        bar.insertBefore(tg, bar.firstChild);
+        bar.addEventListener('click', e => {
+          const b = e.target.closest && e.target.closest('button');
+          if (b && b !== tg && bar.classList.contains('gb-open')) { bar.classList.remove('gb-open'); tg.textContent = '😊'; }
+        });
+      }
       wrap.appendChild(bar);
 
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
@@ -8949,6 +8959,58 @@
     if (ctx) ctx.scale(dpr, dpr);
   }
 
+  /* ════════════════════════════════════════════════════════════
+     [휴대폰 최적화 2026-12-19] 터치 기기에서 메타버스 화면 맞춤
+     - 휴대폰 가로: 화면을 "세로 약 480px 노트북" 크기로 맞춰 글자·창·공지가 PC와 같은 비율로 보이게 한다
+       (창마다 따로 고치지 않아도 전부 비율대로 줄어든다. 지도도 더 넓게 보인다)
+     - 휴대폰 세로: "가로로 돌려 주세요" 안내
+     - 태블릿·PC: 기존과 같다
+  ════════════════════════════════════════════════════════════ */
+  const MOBILE_UI = (function () {
+    const VH = 480; // 휴대폰 가로에서 맞출 세로 높이(CSS px)
+    let on = false, lastContent = '', timer = null;
+    const isTouch = () => {
+      try { return (navigator.maxTouchPoints > 0 || 'ontouchstart' in window) && window.matchMedia('(hover: none)').matches; } catch (e) { return false; }
+    };
+    function apply() {
+      if (!on) return;
+      const vp = document.getElementById('viewport-meta') || document.querySelector('meta[name="viewport"]');
+      const sw = screen.width || window.innerWidth, sh = screen.height || window.innerHeight;
+      const longS = Math.max(sw, sh), shortS = Math.min(sw, sh);
+      let land = true;
+      try { land = window.matchMedia('(orientation: landscape)').matches; } catch (e) { land = window.innerWidth >= window.innerHeight; }
+      const phone = shortS < 600;
+      let content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+      if (phone && land && shortS < VH) {
+        const sc = Math.round(shortS / VH * 1000) / 1000;
+        const w = Math.round(longS / sc);
+        content = 'width=' + w + ', initial-scale=' + sc + ', minimum-scale=' + sc + ', maximum-scale=' + sc + ', user-scalable=no, viewport-fit=cover';
+      }
+      document.body.classList.toggle('mui-portrait', phone && !land);
+      if (vp && content !== lastContent) { lastContent = content; vp.setAttribute('content', content); }
+    }
+    function enter() {
+      const vp = document.getElementById('viewport-meta') || document.querySelector('meta[name="viewport"]');
+      if (!isTouch()) { // PC: 기존과 같음
+        if (vp) vp.setAttribute('content', 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no');
+        return;
+      }
+      on = true;
+      document.body.classList.add('touch-ui');
+      if (!document.getElementById('mui-rotate')) {
+        const d = document.createElement('div');
+        d.id = 'mui-rotate';
+        d.innerHTML = '<div class="mui-rotate-icon">📱</div><div class="mui-rotate-title">휴대폰을 가로로 돌려 주세요</div><div class="mui-rotate-sub">메타버스는 가로 화면에서 더 편하게 움직일 수 있어요</div>';
+        document.body.appendChild(d);
+      }
+      apply();
+      const later = () => { clearTimeout(timer); timer = setTimeout(apply, 250); };
+      window.addEventListener('orientationchange', later);
+      window.addEventListener('resize', later);
+    }
+    return { enter: enter, isOn: () => on };
+  })();
+
   /**
    * [v15.0] 모바일 가상 컨트롤러 엔진
    */
@@ -8956,55 +9018,81 @@
     const zone = document.getElementById('joystick-zone');
     const base = document.getElementById('joystick-base');
     const stick = document.getElementById('joystick-stick');
-    if (!zone) return;
+    if (!zone || !base || !stick) return;
 
-    let dragging = false;
-    const center = { x: 50, y: 50 }; // base 대비 중심 %
+    /* [휴대폰 최적화 2026-12-19] 터치한 자리에 나타나는 큰 조이스틱
+       - 화면 왼쪽 영역 아무 곳이나 누르면 그 자리에 조이스틱이 생기고, 손을 떼면 왼쪽 아래 기본 자리로 돌아간다
+       - 다른 손가락(버튼 누르기)과 섞이지 않도록 처음 누른 손가락만 따라간다
+       - 짧게 톡 누르고 떼면(끌지 않으면) 기존처럼 "그곳으로 걸어가기"로 처리한다 */
+    let touchId = null, origin = null, startAt = 0, moved = false;
+    const R = () => base.offsetWidth / 2 || 90;
+    const setKeys = (dx, dy) => {
+      const dead = R() * 0.22;
+      state.keys['ArrowUp'] = dy < -dead;
+      state.keys['ArrowDown'] = dy > dead;
+      state.keys['ArrowLeft'] = dx < -dead;
+      state.keys['ArrowRight'] = dx > dead;
+    };
+    const clearKeys = () => { state.keys['ArrowUp'] = state.keys['ArrowDown'] = state.keys['ArrowLeft'] = state.keys['ArrowRight'] = false; };
+    const findTouch = (list) => { for (let i = 0; i < list.length; i++) if (list[i].identifier === touchId) return list[i]; return null; };
+    const placeBase = (cx, cy) => {
+      const zr = zone.getBoundingClientRect(), r = R();
+      // 조이스틱이 화면 밖으로 잘리지 않게 안쪽으로 당긴다
+      const x = Math.max(zr.left + r + 4, Math.min(zr.right - r - 4, cx));
+      const y = Math.max(zr.top + r + 4, Math.min(zr.bottom - r - 4, cy));
+      base.style.left = (x - zr.left - r) + 'px';
+      base.style.top = (y - zr.top - r) + 'px';
+      base.style.right = 'auto'; base.style.bottom = 'auto';
+      return { x: x, y: y };
+    };
+    const moveStick = (dx, dy) => {
+      const r = R(), d = Math.sqrt(dx * dx + dy * dy), k = d > r ? r / d : 1;
+      stick.style.left = (50 + (dx * k) / (2 * r) * 100) + '%';
+      stick.style.top = (50 + (dy * k) / (2 * r) * 100) + '%';
+    };
+    const resetBase = () => {
+      base.style.left = ''; base.style.top = ''; base.style.right = ''; base.style.bottom = '';
+      stick.style.left = '50%'; stick.style.top = '50%';
+      zone.classList.remove('joy-active');
+    };
 
-    const handleTouch = (e) => {
+    zone.addEventListener('touchstart', (e) => {
+      if (touchId !== null) return;
+      if (state.isChatting) return;
+      const t = e.changedTouches[0];
       e.preventDefault();
-      dragging = true;
-      const rect = base.getBoundingClientRect();
-      const touch = e.touches[0];
-      const x = touch.clientX - rect.left;
-      const y = touch.clientY - rect.top;
+      touchId = t.identifier; startAt = Date.now(); moved = false;
+      origin = placeBase(t.clientX, t.clientY);
+      origin.tx = t.clientX; origin.ty = t.clientY;
+      zone.classList.add('joy-active');
+      moveStick(t.clientX - origin.x, t.clientY - origin.y);
+    }, { passive: false });
 
-      // 중심점 기준 거리 및 각도 계산
-      const dx = x - (rect.width / 2);
-      const dy = y - (rect.height / 2);
-      const dist = Math.sqrt(dx * dx + dy * dy);
-      const maxDist = rect.width / 2;
+    zone.addEventListener('touchmove', (e) => {
+      const t = findTouch(e.changedTouches);
+      if (!t || !origin) return;
+      e.preventDefault();
+      const dx = t.clientX - origin.x, dy = t.clientY - origin.y;
+      if (Math.abs(t.clientX - origin.tx) + Math.abs(t.clientY - origin.ty) > 10) moved = true;
+      moveStick(dx, dy);
+      if (moved && !state.isChatting) setKeys(dx, dy);
+    }, { passive: false });
 
-      const angle = Math.atan2(dy, dx);
-      const clampedDist = Math.min(dist, maxDist);
-
-      const stickX = (clampedDist * Math.cos(angle)) + (rect.width / 2);
-      const stickY = (clampedDist * Math.sin(angle)) + (rect.height / 2);
-
-      stick.style.left = `${stickX}px`;
-      stick.style.top = `${stickY}px`;
-
-      // 방향키 매핑 (8방향)
-      const threshold = 15;
-      state.keys['ArrowUp'] = dy < -threshold;
-      state.keys['ArrowDown'] = dy > threshold;
-      state.keys['ArrowLeft'] = dx < -threshold;
-      state.keys['ArrowRight'] = dx > threshold;
+    const stopTouch = (e) => {
+      const t = e ? findTouch(e.changedTouches) : null;
+      if (e && !t) return;
+      const tap = t && !moved && Date.now() - startAt < 300;
+      touchId = null; origin = null;
+      clearKeys(); resetBase();
+      if (tap) {
+        // 톡 누르기 = 그 자리로 걸어가기(지도 클릭과 같은 동작)
+        const wc = document.getElementById('world-container');
+        if (wc) wc.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: t.clientX, clientY: t.clientY }));
+      }
     };
-
-    const stopTouch = () => {
-      dragging = false;
-      stick.style.left = '50%';
-      stick.style.top = '50%';
-      state.keys['ArrowUp'] = false;
-      state.keys['ArrowDown'] = false;
-      state.keys['ArrowLeft'] = false;
-      state.keys['ArrowRight'] = false;
-    };
-
-    zone.addEventListener('touchstart', handleTouch);
-    zone.addEventListener('touchmove', handleTouch);
-    zone.addEventListener('touchend', stopTouch);
+    zone.addEventListener('touchend', stopTouch, { passive: false });
+    zone.addEventListener('touchcancel', stopTouch, { passive: false });
+    window.addEventListener('blur', () => { if (touchId !== null) { touchId = null; origin = null; clearKeys(); resetBase(); } });
 
     // 액션 버튼 리스너 - [S(점프), Z(슈퍼발사), X(일반발사), F(상호작용), 💬(채팅)]
     const btnS = document.getElementById('m-btn-s');
