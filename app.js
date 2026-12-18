@@ -3158,6 +3158,7 @@
   // [v12.3] 상호작용(F키) 처리 — 층 이동 + 외부링크 + AI챗봇 통합
   function handleInteraction() {
     if (CURL.interact()) return; // [컬링] 던지는 자리면 시작·던지기
+    if (TOUR.interact()) return; // [조각상 스탬프 투어]
     if (SLED.interact()) return; // [튜브 눈썰매]
     if (FISH.interact()) return; // [얼음낚시] 얼음 구멍 근처면 낚시 시작·챔질
     // [신규] AI봇 또는 AI봇2 근접 시 F키 → AI 챗봇 모달 실행
@@ -3824,6 +3825,7 @@
     FISH.update(dt); // [얼음낚시]
     CURL.update(dt); // [컬링]
     SLED.update(dt); // [튜브 눈썰매]
+    TOUR.update(dt); // [조각상 스탬프 투어]
     PORTAL.update(dt); // [겨울왕국] 출입구
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
@@ -5454,6 +5456,7 @@
       try { FISH.mount(btn); } catch (err) { console.warn('[얼음낚시] 준비 실패:', err); }
       try { CURL.mount(btn); } catch (err) { console.warn('[컬링] 준비 실패:', err); }
       try { SLED.mount(btn); } catch (err) { console.warn('[튜브 눈썰매] 준비 실패:', err); }
+      try { TOUR.mount(btn); } catch (err) { console.warn('[스탬프 투어] 준비 실패:', err); }
       wrap.appendChild(bar);
 
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
@@ -7728,6 +7731,365 @@
     };
   })();
 
+  /* =====================================================================
+     [조각상 스탬프 투어 + 기념사진] 겨울왕국 얼음 조각상 광장(용·눈의 요정·북극곰·얼음 등대)
+     - 조각상 앞에서 F키(F버튼·🏅 버튼) → 조각상이 깨어나는 연출 + 짧은 이야기 + 스탬프
+     - 4개 모두 모으면 「겨울왕국 탐험가」 배지 + 폭죽. 스탬프는 이 기기(localStorage)에 남는다
+     - 📸 기념사진: 지도(외부 주소라 화면 그대로는 저장 불가) → 같은 지도를 lh3 주소(교차 출처 허용)로 따로 받아
+       캐릭터와 함께 액자 사진으로 합성, 내려받기
+     - 다른 접속자 화면: players.tourFx("조각상|w" 깨우기, "조각상|p" 사진)·tourAt 로 깨어나는 연출과 플래시가 보인다
+     ===================================================================== */
+  const TOUR = (() => {
+    // 4000 기준: c=받침 가운데(가까움 판단), box=사진 중심, 나머지는 연출 위치
+    const ST = [
+      { id: 'dragon', name: '얼음 용', emo: '🐉', with: '얼음 용과', c: [930, 1860], box: [965, 1740], mouth: [812, 1688],
+        story: '겨울왕국을 지키는 얼음 용이에요. 차가워 보여도 친구를 지키는 마음은 누구보다 따뜻하답니다.' },
+      { id: 'fairy', name: '눈의 요정', emo: '🧚', with: '눈의 요정과', c: [490, 2085], box: [525, 1960], hand: [560, 1890], head: [440, 1850],
+        story: '눈송이를 하나하나 빚는 요정이에요. 똑같은 눈송이가 없듯, 우리 모두 저마다 소중해요.' },
+      { id: 'bear', name: '북극곰', emo: '🐻‍❄️', with: '북극곰과', c: [1410, 2090], box: [1405, 1970], head: [1385, 1885], paw: [1300, 1968],
+        story: '추운 날엔 꼭 안아 주는 북극곰이에요. 오늘 곁에 있는 사람에게 따뜻한 말 한마디 건네 볼까요?' },
+      { id: 'tower', name: '얼음 등대', emo: '🗼', with: '얼음 등대와', c: [975, 2345], box: [955, 2185], top: [955, 2030],
+        story: '어두운 밤길을 비추는 얼음 등대예요. 등대의집도 누군가의 길을 밝히는 따뜻한 불빛이 되고 싶어요.' }
+    ];
+    const KEY = 'lh_winter_stamps', R = 300, FX_SEC = 3;
+    let fx = [], card = null, cardFor = null, btnEl = null, seen = {}, clean = null, cleanSrc = '', cleanWait = null;
+
+    const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
+    const toast = m => { try { GUIDE.toast(m); } catch (e) { } };
+    const share = patch => { if (typeof db === 'undefined' || !db || !state.mySessionId) return; try { db.ref('players/' + state.mySessionId).update(patch).catch(() => { }); } catch (e) { } };
+    function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
+    function load() { try { const v = JSON.parse(localStorage.getItem(KEY) || '{}'); return { s: v.s || {}, done: !!v.done }; } catch (e) { return { s: {}, done: false }; } }
+    function save(v) { try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { } }
+    const count = v => ST.filter(s => v.s[s.id]).length;
+    let audio = null;
+    function chime(notes) {
+      try {
+        if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+        if (audio.state === 'suspended') audio.resume();
+        let t = audio.currentTime;
+        notes.forEach(n => {
+          const o = audio.createOscillator(), g = audio.createGain();
+          o.type = n[2] || 'sine'; o.frequency.setValueAtTime(n[0], t);
+          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.14, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + n[1]);
+          o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + n[1] + 0.02);
+          t += n[1] * 0.7;
+        });
+      } catch (e) { }
+    }
+
+    function foot() { return { x: state.avatar.x + 32, y: state.avatar.y + 90 }; }
+    function near() {
+      if (!isWinterFloor() || !state.avatar) return null;
+      const f = foot(), kk = k();
+      let best = null, bd = R * kk;
+      ST.forEach(s => { const d = Math.hypot(f.x - s.c[0] * kk, f.y - s.c[1] * kk); if (d < bd) { bd = d; best = s; } });
+      return best;
+    }
+
+    // ---------- 깨우기 ----------
+    function wake(s, mine) {
+      fx = fx.filter(e => !(e.kind === 'w' && e.s === s));
+      fx.push({ kind: 'w', s: s, t0: performance.now(), parts: [] });
+      if (mine) {
+        chime(s.id === 'dragon' ? [[392, 0.12, 'triangle'], [523, 0.12, 'triangle'], [784, 0.3]] : s.id === 'tower' ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.35]] : [[880, 0.08], [1175, 0.08], [1568, 0.25]]);
+      }
+    }
+    function interact() {
+      const s = near();
+      if (!s) return false;
+      wake(s, true);
+      share({ tourFx: s.id + '|w', tourAt: Date.now() });
+      const v = load(), had = !!v.s[s.id];
+      v.s[s.id] = Date.now();
+      const n = count(v), first = !v.done && n === ST.length;
+      if (first) v.done = true;
+      save(v);
+      showCard(s, had ? '' : '🎉 스탬프를 받았어요!');
+      if (first) setTimeout(badge, 1300);
+      return true;
+    }
+
+    // ---------- 스탬프 카드 ----------
+    function closeCard() { if (card) { card.remove(); card = null; cardFor = null; } }
+    function stampRow(v) {
+      const row = el('div', 'display:flex;gap:8px;justify-content:center;margin:8px 0 2px;');
+      ST.forEach(s => {
+        const got = !!v.s[s.id];
+        const b = el('div', 'width:52px;text-align:center;font-size:11px;color:' + (got ? '#0369a1' : '#94a3b8') + ';');
+        const circ = el('div', 'width:44px;height:44px;margin:0 auto 2px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:22px;' +
+          (got ? 'background:radial-gradient(circle at 35% 30%,#fff,#bae6fd);border:2px solid #0ea5e9;transform:rotate(-8deg);' : 'background:#f1f5f9;border:2px dashed #cbd5e1;filter:grayscale(1);opacity:.55;'), s.emo);
+        b.appendChild(circ); b.appendChild(el('div', '', s.name));
+        row.appendChild(b);
+      });
+      return row;
+    }
+    function showCard(s, flash) {
+      closeCard();
+      const v = load(), n = count(v);
+      const wrap = document.getElementById('world-container') || document.body;
+      card = el('div', 'position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:70;width:min(92vw,380px);padding:14px 16px;border-radius:18px;' +
+        'background:linear-gradient(160deg,#ffffff,#e0f2fe);color:#0f172a;font:600 14px/1.5 sans-serif;box-shadow:0 12px 34px rgba(2,32,71,.35);');
+      cardFor = s;
+      if (s) {
+        card.appendChild(el('div', 'font-size:17px;font-weight:900;', s.emo + ' ' + s.name));
+        if (flash) card.appendChild(el('div', 'font-size:13px;color:#b45309;font-weight:800;', flash));
+        card.appendChild(el('div', 'font-size:13.5px;color:#334155;margin-top:4px;', s.story));
+      } else {
+        card.appendChild(el('div', 'font-size:17px;font-weight:900;', '🏅 겨울왕국 스탬프 투어'));
+        card.appendChild(el('div', 'font-size:13px;color:#475569;', '광장의 얼음 조각상 앞에서 F키를 누르면 조각상이 깨어나고 스탬프를 받아요.'));
+      }
+      card.appendChild(stampRow(v));
+      card.appendChild(el('div', 'text-align:center;font-size:12.5px;color:' + (v.done ? '#b45309' : '#475569') + ';font-weight:800;',
+        v.done ? '🏅 겨울왕국 탐험가 배지 획득!' : '스탬프 ' + n + '/' + ST.length + ' · 모두 모으면 탐험가 배지'));
+      const row = el('div', 'display:flex;gap:8px;margin-top:10px;');
+      const bs = 'flex:1;border:0;border-radius:12px;padding:9px;font:800 14px sans-serif;cursor:pointer;';
+      if (s) { const ph = el('button', bs + 'background:#0ea5e9;color:#fff;', '📸 기념사진 찍기'); ph.addEventListener('click', () => photo(s)); row.appendChild(ph); }
+      const cl = el('button', bs + 'background:#e2e8f0;color:#334155;flex:' + (s ? '0 0 76px' : '1') + ';', '닫기');
+      cl.addEventListener('click', closeCard); row.appendChild(cl);
+      card.appendChild(row);
+      ['pointerdown', 'click', 'touchstart'].forEach(ev => card.addEventListener(ev, e => e.stopPropagation()));
+      wrap.appendChild(card);
+    }
+    function badge() {
+      const wrap = document.getElementById('world-container') || document.body;
+      const c = el('div', 'position:absolute;left:50%;top:26%;transform:translate(-50%,-50%) scale(.8);z-index:74;padding:18px 26px;border-radius:22px;text-align:center;' +
+        'background:linear-gradient(160deg,#fff7d6,#fde68a);color:#78350f;font:800 15px/1.5 sans-serif;box-shadow:0 18px 50px rgba(120,53,15,.4);opacity:0;transition:all .3s ease;pointer-events:none;');
+      c.appendChild(el('div', 'font-size:40px;', '🏅'));
+      c.appendChild(el('div', 'font-size:21px;font-weight:900;', '겨울왕국 탐험가!'));
+      c.appendChild(el('div', 'font-size:13.5px;', '얼음 조각상 4개를 모두 만났어요'));
+      wrap.appendChild(c);
+      requestAnimationFrame(() => { c.style.opacity = '1'; c.style.transform = 'translate(-50%,-50%) scale(1)'; });
+      setTimeout(() => { c.style.opacity = '0'; setTimeout(() => c.remove(), 350); }, 4200);
+      try { FISH.fireworks(2.6); } catch (e) { }
+      chime([[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.15], [1319, 0.4]]);
+    }
+
+    // ---------- 기념사진 ----------
+    function cleanMap() { // 화면 지도와 같은 그림을 교차 출처 허용 주소로(사진 합성용)
+      const img = state.currentMapImg;
+      const m = img && String(img.src || '').match(/[?&]id=([\w-]+)/);
+      if (!m) return Promise.reject(new Error('no map id'));
+      if (clean && cleanSrc === m[1]) return Promise.resolve(clean);
+      if (cleanWait && cleanSrc === m[1]) return cleanWait;
+      cleanSrc = m[1];
+      cleanWait = new Promise((res, rej) => {
+        const c = new Image();
+        c.crossOrigin = 'anonymous';
+        c.onload = () => { clean = c; res(c); };
+        c.onerror = () => { cleanWait = null; rej(new Error('map load')); };
+        c.src = 'https:\/\/lh3.googleusercontent.com/d/' + m[1] + '=w2000';
+      });
+      return cleanWait;
+    }
+    function sprite(p) {
+      const set = state.allBitmaps && state.allBitmaps[p.personality];
+      if (!set) return null;
+      return set[(p.direction || 'down') + '_2'] || set.down_2 || set.down_1 || null;
+    }
+    function compose(s, map) {
+      const kk = k(), cs = map.width / state.currentMapImg.width, f0 = foot();
+      const W = 760 * kk, H = 570 * kk;
+      let cx = (s.box[0] * kk + f0.x) / 2, cy = (s.box[1] * kk + f0.y - 50 * kk) / 2;
+      const rx = Math.max(0, Math.min(state.currentMapImg.width - W, cx - W / 2)), ry = Math.max(0, Math.min(state.currentMapImg.height - H, cy - H / 2));
+      const PW = 960, PH = 720, M = 36, CAP = 120;
+      const cv = document.createElement('canvas'); cv.width = PW + M * 2; cv.height = PH + M + CAP;
+      const g = cv.getContext('2d'), sc = PW / W;
+      g.fillStyle = '#fffdf8'; g.fillRect(0, 0, cv.width, cv.height);
+      g.drawImage(map, rx * cs, ry * cs, W * cs, H * cs, M, M, PW, PH);
+      // 사진 속 사람들(나 + 범위 안의 접속자), 뒤에 있는 사람부터
+      const ppl = [{ x: state.avatar.x, y: state.avatar.y, personality: state.avatar.personality, direction: 'down', name: state.avatar.name, me: true }];
+      Object.keys(state.otherPlayers || {}).forEach(id => {
+        const p = state.otherPlayers[id];
+        if (!p || id === state.mySessionId || p.floor !== state.currentFloor) return;
+        const x = p.renderX !== undefined ? p.renderX : p.x, y = p.renderY !== undefined ? p.renderY : p.y;
+        if (x + 64 > rx && x < rx + W && y + 96 > ry && y < ry + H) ppl.push({ x: x, y: y, personality: p.personality, direction: p.direction, name: p.name });
+      });
+      ppl.sort((a, b) => a.y - b.y);
+      g.save(); g.beginPath(); g.rect(M, M, PW, PH); g.clip();
+      ppl.forEach(p => {
+        const bit = sprite(p); if (!bit) return;
+        const x = M + (p.x - rx) * sc, y = M + (p.y - ry) * sc;
+        g.fillStyle = 'rgba(0,0,0,.16)'; g.beginPath(); g.ellipse(x + 32 * sc, y + 90 * sc, 20 * sc, 8 * sc, 0, 0, Math.PI * 2); g.fill();
+        g.drawImage(bit, x, y, 64 * sc, 96 * sc);
+        g.font = '700 ' + Math.round(13 * sc) + 'px "Noto Sans KR",sans-serif'; g.textAlign = 'center';
+        g.lineWidth = 3 * sc; g.strokeStyle = 'rgba(255,255,255,.9)'; g.strokeText(p.name || '', x + 32 * sc, y - 4 * sc);
+        g.fillStyle = p.me ? '#0c4a6e' : '#334155'; g.fillText(p.name || '', x + 32 * sc, y - 4 * sc);
+      });
+      // 반짝이·가장자리 어둡게
+      for (let i = 0; i < 26; i++) {
+        const x = M + Math.random() * PW, y = M + Math.random() * PH * 0.8, r = 2 + Math.random() * 5;
+        const gr = g.createRadialGradient(x, y, 0, x, y, r * 3); gr.addColorStop(0, 'rgba(255,255,255,.95)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        g.fillStyle = gr; g.beginPath(); g.arc(x, y, r * 3, 0, Math.PI * 2); g.fill();
+      }
+      const vg = g.createRadialGradient(M + PW / 2, M + PH / 2, PH * 0.45, M + PW / 2, M + PH / 2, PH * 0.85);
+      vg.addColorStop(0, 'rgba(15,23,42,0)'); vg.addColorStop(1, 'rgba(15,23,42,.28)');
+      g.fillStyle = vg; g.fillRect(M, M, PW, PH);
+      g.restore();
+      const d = new Date(), ds = d.getFullYear() + '.' + String(d.getMonth() + 1).padStart(2, '0') + '.' + String(d.getDate()).padStart(2, '0');
+      g.font = '700 22px monospace'; g.textAlign = 'right'; g.fillStyle = 'rgba(251,146,60,.95)'; g.fillText(ds, M + PW - 16, M + PH - 16);
+      g.textAlign = 'left'; g.fillStyle = '#0f172a'; g.font = '900 30px "Noto Sans KR",sans-serif';
+      g.fillText('❄️ 등대의집 겨울왕국', M + 4, M + PH + 52);
+      g.fillStyle = '#475569'; g.font = '700 20px "Noto Sans KR",sans-serif';
+      g.fillText(String(state.avatar.name || '손님').slice(0, 20) + ' · ' + s.with + ' 함께', M + 4, M + PH + 88);
+      return cv.toDataURL('image/jpeg', 0.92);
+    }
+    function photo(s) {
+      fx.push({ kind: 'p', x: foot().x, y: foot().y, t0: performance.now() });
+      chime([[2000, 0.03, 'square'], [1200, 0.05, 'square']]);
+      share({ tourFx: s.id + '|p', tourAt: Date.now() });
+      const wrap = document.getElementById('world-container') || document.body;
+      const bg = el('div', 'position:absolute;inset:0;z-index:76;background:rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;');
+      const box = el('div', 'width:min(94vw,560px);max-height:90vh;overflow:auto;padding:14px;border-radius:18px;background:#f8fafc;color:#0f172a;font:600 14px/1.4 sans-serif;text-align:center;box-shadow:0 20px 60px rgba(0,0,0,.45);');
+      const msg = el('div', 'padding:40px 0;font-size:15px;color:#475569;', '📸 사진을 만드는 중이에요…');
+      box.appendChild(msg);
+      const row = el('div', 'display:flex;gap:8px;margin-top:10px;');
+      const bs = 'flex:1;border:0;border-radius:12px;padding:10px;font:800 15px sans-serif;cursor:pointer;text-decoration:none;display:block;';
+      const close = el('button', bs + 'background:#e2e8f0;color:#334155;', '닫기');
+      close.addEventListener('click', () => bg.remove());
+      row.appendChild(close);
+      box.appendChild(row);
+      bg.appendChild(box);
+      bg.addEventListener('click', e => { if (e.target === bg) bg.remove(); });
+      ['pointerdown', 'touchstart'].forEach(ev => bg.addEventListener(ev, e => e.stopPropagation()));
+      wrap.appendChild(bg);
+      cleanMap().then(map => {
+        const url = compose(s, map);
+        const img = el('img', 'width:100%;border-radius:6px;box-shadow:0 6px 18px rgba(0,0,0,.25);');
+        img.src = url; img.alt = '기념사진';
+        msg.replaceWith(img);
+        const dl = el('a', bs + 'background:#0ea5e9;color:#fff;', '💾 사진 저장');
+        dl.href = url; dl.download = '등대의집_겨울왕국_' + s.name.replace(/\s/g, '') + '.jpg';
+        row.insertBefore(dl, close);
+        box.insertBefore(el('div', 'font-size:12px;color:#64748b;margin-top:6px;', '휴대폰은 사진을 길게 눌러 저장할 수도 있어요'), row);
+      }).catch(() => { msg.textContent = '사진을 만들지 못했어요. 잠시 뒤 다시 찍어 주세요.'; });
+    }
+
+    // ---------- 다른 접속자 ----------
+    function watchOthers() {
+      const ps = state.otherPlayers || {};
+      Object.keys(ps).forEach(id => {
+        const p = ps[id];
+        if (!p || id === state.mySessionId || !p.tourAt) return;
+        if (seen[id] === undefined) { seen[id] = p.tourAt; return; } // 들어오기 전 일은 다시 보여 주지 않는다
+        if (p.tourAt === seen[id]) return;
+        seen[id] = p.tourAt;
+        if (p.floor !== state.currentFloor || !isWinterFloor() || Date.now() - p.tourAt > 15000) return;
+        const [sid, kind] = String(p.tourFx || '').split('|'), s = ST.find(x => x.id === sid);
+        if (!s) return;
+        if (kind === 'w') wake(s, false);
+        else if (kind === 'p') {
+          const x = (p.renderX !== undefined ? p.renderX : p.x) + 32, y = (p.renderY !== undefined ? p.renderY : p.y) + 90;
+          fx.push({ kind: 'p', x: x, y: y, t0: performance.now() });
+        }
+      });
+    }
+
+    function update() {
+      if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      if (!isWinterFloor()) { closeCard(); fx = []; return; }
+      watchOthers();
+      if (card && cardFor && near() !== cardFor) closeCard(); // 멀어지면 카드 닫기
+      const now = performance.now();
+      fx = fx.filter(e => now - e.t0 < (e.kind === 'p' ? 700 : FX_SEC * 1000));
+    }
+
+    // ---------- 그리기(캐릭터 위) ----------
+    function star(x, y, r, a) {
+      ctx.globalAlpha = a; ctx.beginPath();
+      for (let i = 0; i < 8; i++) { const rr = i % 2 ? r * 0.35 : r, an = i * Math.PI / 4; ctx.lineTo(x + Math.cos(an) * rr, y + Math.sin(an) * rr); }
+      ctx.closePath(); ctx.fill();
+    }
+    function drawWake(e, now) {
+      const s = e.s, kk = k(), t = (now - e.t0) / 1000, life = Math.min(1, (FX_SEC - t) / 0.6);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      if (s.id === 'dragon') { // 얼음 숨결
+        if (t < 2.2) for (let i = 0; i < 4; i++) e.parts.push({ t0: t, a: Math.PI * (0.86 + (Math.random() - 0.5) * 0.22), v: 180 + Math.random() * 140, r: 4 + Math.random() * 6 });
+        e.parts = e.parts.filter(q => t - q.t0 < 1.1);
+        e.parts.forEach(q => {
+          const dt = t - q.t0, x = s.mouth[0] * kk + Math.cos(q.a) * q.v * dt * kk, y = s.mouth[1] * kk + Math.sin(q.a) * q.v * dt * kk * 0.7 + 40 * dt * dt * kk;
+          const r = (q.r + dt * 26) * kk, al = (1 - dt / 1.1) * 0.55;
+          const gr = ctx.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, 'rgba(224,242,254,' + al + ')'); gr.addColorStop(1, 'rgba(125,211,252,0)');
+          ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+        });
+        const gl = ctx.createRadialGradient(s.mouth[0] * kk + 30 * kk, s.mouth[1] * kk - 20 * kk, 0, s.mouth[0] * kk + 30 * kk, s.mouth[1] * kk - 20 * kk, 90 * kk);
+        gl.addColorStop(0, 'rgba(186,230,253,' + 0.35 * life + ')'); gl.addColorStop(1, 'rgba(186,230,253,0)');
+        ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(s.mouth[0] * kk + 30 * kk, s.mouth[1] * kk - 20 * kk, 90 * kk, 0, Math.PI * 2); ctx.fill();
+      } else if (s.id === 'fairy') { // 반짝이 가루
+        if (t < 2.4 && Math.random() < 0.9) for (let i = 0; i < 2; i++) e.parts.push({ t0: t, x: s.hand[0] + (Math.random() - 0.5) * 30, y: s.hand[1], vx: (Math.random() - 0.5) * 120, vy: -60 - Math.random() * 90, c: Math.random() < 0.5 ? '255,240,180' : '200,240,255' });
+        e.parts = e.parts.filter(q => t - q.t0 < 1.4);
+        e.parts.forEach(q => {
+          const dt = t - q.t0, x = (q.x + q.vx * dt) * kk, y = (q.y + q.vy * dt + 50 * dt * dt) * kk;
+          ctx.fillStyle = 'rgb(' + q.c + ')'; star(x, y, (5 + 4 * Math.sin(dt * 12)) * kk, (1 - dt / 1.4) * 0.95);
+        });
+        ctx.globalAlpha = 1;
+        const gl = ctx.createRadialGradient(s.head[0] * kk, s.head[1] * kk, 0, s.head[0] * kk, s.head[1] * kk, 120 * kk);
+        gl.addColorStop(0, 'rgba(255,250,220,' + 0.28 * life + ')'); gl.addColorStop(1, 'rgba(255,250,220,0)');
+        ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(s.head[0] * kk, s.head[1] * kk, 120 * kk, 0, Math.PI * 2); ctx.fill();
+      } else if (s.id === 'bear') { // 하트 + 손 흔들기
+        ctx.globalCompositeOperation = 'source-over';
+        if (t < 2.3 && Math.random() < 0.12) e.parts.push({ t0: t, x: s.head[0] + (Math.random() - 0.5) * 70, s: 18 + Math.random() * 12 });
+        e.parts = e.parts.filter(q => t - q.t0 < 1.6);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        e.parts.forEach(q => {
+          const dt = t - q.t0;
+          ctx.globalAlpha = Math.min(1, (1.6 - dt) * 1.5); ctx.font = Math.round(q.s * kk) + 'px sans-serif';
+          ctx.fillText('💙', (q.x + Math.sin(dt * 5) * 8) * kk, (s.head[1] - 30 - dt * 70) * kk);
+        });
+        ctx.globalAlpha = life; ctx.font = Math.round(30 * kk) + 'px sans-serif';
+        ctx.save(); ctx.translate(s.paw[0] * kk - 20 * kk, s.paw[1] * kk - 30 * kk); ctx.rotate(Math.sin(t * 10) * 0.5); ctx.fillText('👋', 0, 0); ctx.restore();
+      } else if (s.id === 'tower') { // 등대 불빛
+        const x = s.top[0] * kk, y = s.top[1] * kk, ang = t * 2.4;
+        [0, Math.PI].forEach(o => {
+          const a = ang + o, L = 420 * kk;
+          const gr = ctx.createRadialGradient(x, y, 0, x, y, L); gr.addColorStop(0, 'rgba(254,240,138,' + 0.5 * life + ')'); gr.addColorStop(1, 'rgba(254,240,138,0)');
+          ctx.fillStyle = gr; ctx.beginPath(); ctx.moveTo(x, y);
+          ctx.lineTo(x + Math.cos(a - 0.17) * L, y + Math.sin(a - 0.17) * L * 0.55); ctx.lineTo(x + Math.cos(a + 0.17) * L, y + Math.sin(a + 0.17) * L * 0.55); ctx.closePath(); ctx.fill();
+        });
+        const gl = ctx.createRadialGradient(x, y, 0, x, y, 70 * kk);
+        gl.addColorStop(0, 'rgba(255,251,235,' + 0.85 * life + ')'); gl.addColorStop(0.4, 'rgba(253,224,71,' + 0.45 * life + ')'); gl.addColorStop(1, 'rgba(253,224,71,0)');
+        ctx.fillStyle = gl; ctx.beginPath(); ctx.arc(x, y, 70 * kk, 0, Math.PI * 2); ctx.fill();
+      }
+      ctx.restore();
+    }
+    function draw() {
+      if (!isWinterFloor() || !state.currentMapImg) return;
+      const now = performance.now();
+      fx.forEach(e => {
+        if (e.kind === 'w') { try { drawWake(e, now); } catch (err) { } return; }
+        const t = (now - e.t0) / 700, r = 30 + t * 90; // 사진 플래시
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        const gr = ctx.createRadialGradient(e.x, e.y - 50, 0, e.x, e.y - 50, r);
+        gr.addColorStop(0, 'rgba(255,255,255,' + (1 - t) + ')'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(e.x, e.y - 50, r, 0, Math.PI * 2); ctx.fill();
+        ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1 - t; ctx.font = '22px sans-serif'; ctx.textAlign = 'center';
+        ctx.fillText('📸', e.x + 30, e.y - 120 - t * 20);
+        ctx.restore();
+      });
+      const s = near();
+      if (s && !card) { // 안내
+        const h = foot(), v = load(), txt = '🏅 F키(F버튼): ' + s.name + ' 깨우기' + (v.s[s.id] ? '' : ' · 스탬프');
+        ctx.save(); ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+        const w = ctx.measureText(txt).width + 18, y = h.y - 150 + Math.sin(now / 330) * 2;
+        ctx.fillStyle = 'rgba(15,23,42,.72)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(h.x - w / 2, y - 15, w, 26, 13); else ctx.rect(h.x - w / 2, y - 15, w, 26); ctx.fill();
+        ctx.fillStyle = '#e0f2fe'; ctx.fillText(txt, h.x, y + 3); ctx.restore();
+      }
+    }
+
+    function mount(addBtn) {
+      btnEl = addBtn('🏅', '겨울왕국 스탬프 투어 (얼음 조각상 광장에서 F키) · 📸 기념사진', () => {
+        if (card) { closeCard(); return; }
+        if (!interact()) showCard(null, '');
+      });
+      btnEl.style.display = 'none';
+    }
+
+    return {
+      update: update, draw: draw, interact: interact, mount: mount, _near: () => { const s = near(); return s && s.id; }, _stamps: load,
+      _reset: () => { try { localStorage.removeItem(KEY); } catch (e) { } }, _st: ST, _photo: id => photo(ST.find(s => s.id === id)), _wake: id => wake(ST.find(s => s.id === id), true)
+    };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -7796,6 +8158,7 @@
     FISH.draw(); // [얼음낚시] 낚싯대·찌·잡은 물고기
     try { CURL.draw(); } catch (e) { } // [컬링] 조준선·안내
     try { SLED.draw(); } catch (e) { } // [튜브 눈썰매] 튜브 앞쪽·안내
+    try { TOUR.draw(); } catch (e) { } // [조각상 스탬프 투어] 깨어나기·플래시·안내
     SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
