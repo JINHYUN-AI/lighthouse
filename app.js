@@ -1192,6 +1192,7 @@
   const floorCache = {}; // 층별 분석 결과(다시 돌아올 때 내려받지 않고 바로 연다)
 
   function startMetaverse(selectedPersona, isStaff = false) {
+    try { MOBILE_UI.full(); } catch (e) { } // [전체 화면] 휴대폰(안드로이드): 입장 누르는 순간 주소창 숨김
     state.avatar.personality = selectedPersona;
     state.avatar.name = selectedPersona; // 네임택용 이름 설정
 
@@ -9015,7 +9016,37 @@
       window.addEventListener('orientationchange', later);
       window.addEventListener('resize', later);
     }
-    return { enter: enter, isOn: () => on };
+    /* [전체 화면 2026-12-19] 안드로이드: 입장 버튼을 누르는 순간 전체 화면(주소창 숨김) + 가로 고정.
+       아이폰 사파리는 웹페이지 전체 화면을 막아 두어 불가 → 홈 화면에 추가(앱 설치)로 연다. */
+    const fsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+    const fsOk = () => !!(document.fullscreenEnabled || document.webkitFullscreenEnabled);
+    function goFull() {
+      if (!isTouch() || !fsOk() || fsEl()) return;
+      const el = document.documentElement, req = el.requestFullscreen || el.webkitRequestFullscreen;
+      if (!req) return;
+      try {
+        const p = req.call(el, { navigationUI: 'hide' });
+        const lock = () => { try { screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => { }); } catch (e) { } };
+        if (p && p.then) p.then(lock).catch(() => { }); else lock();
+      } catch (e) { }
+    }
+    function exitFull() {
+      try { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); } catch (e) { }
+      const ex = document.exitFullscreen || document.webkitExitFullscreen;
+      if (ex && fsEl()) { try { const p = ex.call(document); if (p && p.catch) p.catch(() => { }); } catch (e) { } }
+    }
+    function mountFsButton() {
+      if (!fsOk() || document.getElementById('fs-toggle-btn')) return;
+      const b = document.createElement('button');
+      b.type = 'button'; b.id = 'fs-toggle-btn';
+      const sync = () => { const f = !!fsEl(); b.textContent = f ? '🗗' : '⛶'; b.title = f ? '전체 화면 끄기' : '전체 화면(주소창 숨기기)'; };
+      b.addEventListener('click', e => { e.stopPropagation(); if (fsEl()) exitFull(); else goFull(); b.blur(); });
+      document.addEventListener('fullscreenchange', sync);
+      document.addEventListener('webkitfullscreenchange', sync);
+      sync();
+      document.body.appendChild(b);
+    }
+    return { enter: function () { enter(); if (on) mountFsButton(); }, isOn: () => on, full: goFull };
   })();
 
   /* ════════════════════════════════════════════════════════════
