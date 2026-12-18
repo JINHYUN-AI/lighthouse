@@ -3152,6 +3152,7 @@
 
   // [v12.3] 상호작용(F키) 처리 — 층 이동 + 외부링크 + AI챗봇 통합
   function handleInteraction() {
+    if (CURL.interact()) return; // [컬링] 던지는 자리면 시작·던지기
     if (FISH.interact()) return; // [얼음낚시] 얼음 구멍 근처면 낚시 시작·챔질
     // [신규] AI봇 또는 AI봇2 근접 시 F키 → AI 챗봇 모달 실행
     if (isMainFloor() && ((state.aiBot && state.aiBot.active && state.aiBot.isPaused) ||
@@ -3681,7 +3682,7 @@
     checkObjectInteraction();
 
     // [중요] 대화 중이거나 불에 타는 중에는 아바타 이동 차단
-    if (!state.isChatting && !av.isDissolving && !FISH.busy()) { // [얼음낚시] 낚시 중에는 제자리
+    if (!state.isChatting && !av.isDissolving && !FISH.busy() && !CURL.busy()) { // [얼음낚시] 낚시 중에는 제자리
       const noPass = SNOW.noWallPass(); // [눈싸움 대회] 경기 60초 동안 Shift(빨리 걷기·벽 통과)와 벽 통과 모드 금지
       const shiftOn = !noPass && (state.keys['ShiftLeft'] || state.keys['ShiftRight']);
       let baseSpeed = shiftOn ? 480 : 240;
@@ -3727,7 +3728,7 @@
     // ... 별도 draw 함수에서 처리됨
 
     // [v16.1] 점프 물리 엔진 (수치 정상화 및 NaN 방지)
-    if (av.canJump && state.keys['Space'] && !av.isJumping && !state.isChatting && !FISH.busy()) {
+    if (av.canJump && state.keys['Space'] && !av.isJumping && !state.isChatting && !FISH.busy() && !CURL.busy()) {
       av.jumpVel = -400; // 초기 점속 (델타타임 미적용, 초당 픽셀)
       av.isJumping = true;
     }
@@ -3815,6 +3816,7 @@
     VILLAGERS.welcome(dt); // [안내 챗봇] 첫 입장 마중
     SNOW.update(dt); // [눈싸움]
     FISH.update(dt); // [얼음낚시]
+    CURL.update(dt); // [컬링]
     PORTAL.update(dt); // [겨울왕국] 출입구
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
@@ -5443,6 +5445,7 @@
       EMOTES.forEach((e, i) => btn(e, '이모티콘 ' + e + ' (숫자키 ' + (i + 1) + ')', () => emote(e)));
       try { SNOW.mount(btn); } catch (err) { console.warn('[눈싸움] 준비 실패:', err); }
       try { FISH.mount(btn); } catch (err) { console.warn('[얼음낚시] 준비 실패:', err); }
+      try { CURL.mount(btn); } catch (err) { console.warn('[컬링] 준비 실패:', err); }
       wrap.appendChild(bar);
 
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
@@ -6718,6 +6721,461 @@
     };
   })();
 
+  /* =====================================================================
+     [컬링] 겨울왕국 오른쪽 위 축제장 스케이트장에서 빨강·파랑 스톤을 번갈아 던진다.
+     - 던지는 자리(핵) 근처에서 F키(모바일 F버튼·🥌 버튼) → ◀▶(방향키)로 방향 → 힘 게이지가 알맞을 때 던지기
+       → 스톤이 미끄러지는 동안 누르고 있으면 스위핑(덜 멈춰서 더 멀리·곧게)
+     - 한 엔드 8개(빨강부터 번갈아). 다 던지면 과녁 가운데에 더 가까운 팀이,
+       상대 팀 가장 가까운 스톤보다 가까운 자기 스톤 수만큼 점수. 합계는 날짜가 바뀌면 0:0
+     - 판은 RTDB curling 하나를 모두가 같이 쓴다. 던지기는 transaction으로 한 사람만 차지하고,
+       모든 화면이 같은 방향·힘으로 같은 계산을 한다. 멈추면 던진 사람이 최종 위치를 기록(보정)
+     - DB에 연결되지 않으면(규칙 미게시 등) 내 화면에서만 혼자 연습
+     - 물리는 바닥 좌표(세로를 S로 편 평면)에서 계산하고, 그릴 때만 세로를 눌러 그린다
+     ===================================================================== */
+  const CURL = (() => {
+    const S = 0.524;                                   // 지도 바닥의 세로 눌림 비율(원 → 가로:세로 1:0.524 타원)
+    const A = [2590, 880], B = [3000, 650], D = [3360, 1255]; // 4000 기준 얼음 모서리(왼쪽·위·아래)
+    const ag = [A[0], A[1] / S], bg = [B[0], B[1] / S], dg = [D[0], D[1] / S];
+    const LEN = Math.hypot(dg[0] - ag[0], dg[1] - ag[1]);   // 긴 쪽 약 1051
+    const WID = Math.hypot(bg[0] - ag[0], bg[1] - ag[1]);   // 짧은 쪽 약 600
+    const U = [(dg[0] - ag[0]) / LEN, (dg[1] - ag[1]) / LEN];
+    const W = [(bg[0] - ag[0]) / WID, (bg[1] - ag[1]) / WID];
+    const HACK = 110, START = 165, HOG = 450, TEE = 820, BACK = 950, END = 985, HALF = 150; // 시트(긴 쪽 위치·반폭)
+    const RS = 15, RINGS = [120, 80, 40, 14], FRIC = 150, FRIC_SWEEP = 100, STEP = 1 / 120, MAX_N = 8;
+    const CM = 1.5;                                    // 바닥 1칸 ≈ 1.5cm(과녁 지름 3.6m 기준)
+
+    let st = {};               // 공유 판(DB 모양 그대로): day,n,end,red,blue,stones,throw,last,endAt
+    let sim = null, held = null, me = null;
+    let ref = null, tried = false, dbOk = false, skew = 0, lastAt = 0, endSeen = -1, ui = null, board = null, btnEl = null;
+    let holding = false, nextT = 0, sweepFx = [];
+
+    const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
+    const toScreen = (s, q) => { const kk = k(); return { x: (ag[0] + U[0] * s + W[0] * (WID / 2 + q)) * kk, y: (ag[1] + U[1] * s + W[1] * (WID / 2 + q)) * S * kk }; };
+    function fromScreen(x, y) { const kk = k(), gx = x / kk - ag[0], gy = y / (S * kk) - ag[1]; return { s: gx * U[0] + gy * U[1], q: gx * W[0] + gy * W[1] - WID / 2 }; }
+    const toast = m => { try { GUIDE.toast(m); } catch (e) { } };
+    const share = patch => { if (typeof db === 'undefined' || !db || !state.mySessionId) return; try { db.ref('players/' + state.mySessionId).update(patch).catch(() => { }); } catch (e) { } };
+    const serverNow = () => Date.now() + skew;
+    const kstDay = () => { const d = new Date(serverNow() + 9 * 3600000); return d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0'); };
+    const r1 = v => Math.round(v * 10) / 10;
+    const color = c => c === 'b' ? '🔵 파랑' : '🔴 빨강';
+    const turnC = n => n % 2 ? 'b' : 'r';
+    function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
+    let audio = null;
+    function beep(notes) {
+      try {
+        if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+        if (audio.state === 'suspended') audio.resume();
+        let t = audio.currentTime;
+        notes.forEach(n => {
+          const o = audio.createOscillator(), g = audio.createGain();
+          o.type = n[2] || 'sine'; o.frequency.setValueAtTime(n[0], t);
+          g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16, t + 0.01); g.gain.exponentialRampToValueAtTime(0.0001, t + n[1]);
+          o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + n[1] + 0.02);
+          t += n[1] * 0.8;
+        });
+      } catch (e) { }
+    }
+
+    function fix(v) { // DB 값 정리
+      v = v && typeof v === 'object' ? v : {};
+      const o = { day: String(v.day || ''), n: Math.max(0, Math.min(MAX_N, Number(v.n) || 0)), end: Number(v.end) || 1, red: Number(v.red) || 0, blue: Number(v.blue) || 0, endAt: Number(v.endAt) || 0 };
+      if (v.stones && typeof v.stones === 'object') o.stones = v.stones;
+      if (v.throw && typeof v.throw === 'object') o.throw = v.throw;
+      if (v.last && typeof v.last === 'object') o.last = { r: Number(v.last.r) || 0, b: Number(v.last.b) || 0 };
+      return o;
+    }
+    const dbOn = () => dbOk && !!ref;
+    function listen() {
+      tried = true;
+      try {
+        if (typeof db === 'undefined' || !db || !firebase.auth || !firebase.auth().currentUser) { tried = false; return; }
+        db.ref('.info/serverTimeOffset').on('value', s => { skew = Number(s.val()) || 0; });
+        ref = db.ref('curling');
+        dbOk = true;
+        ref.on('value', s => onState(s.val()), () => { dbOk = false; }); // 규칙이 없으면 혼자 연습
+      } catch (e) { dbOk = false; }
+    }
+    function onState(v) {
+      st = fix(v);
+      const t = st.throw;
+      if (t && !t.done && t.at !== lastAt) { lastAt = t.at; ensureSim(t); }
+      if (t && t.done && held && held.at === t.at) held = null;
+      if (st.n >= MAX_N && st.endAt && st.last) {
+        if (endSeen === -1) endSeen = st.endAt;          // 들어오기 전에 끝난 엔드는 알리지 않는다
+        else if (endSeen !== st.endAt) { endSeen = st.endAt; endCard(); }
+      } else if (endSeen === -1) endSeen = 0;
+      renderBoard(true);
+    }
+
+    // ---------- 계산 ----------
+    function stonesNow() { return Object.keys(st.stones || {}).map(id => { const p = st.stones[id] || {}; return { s: Number(p.x) || 0, q: Number(p.y) || 0, c: p.c === 'b' ? 'b' : 'r', vs: 0, vq: 0 }; }); }
+    function ensureSim(t) {
+      if (!t || t.done) return;
+      const mine = t.sid === state.mySessionId;
+      if (sim && sim.at === t.at) { sim.mine = sim.mine || mine; return; }
+      const a = Math.max(-30, Math.min(30, Number(t.ang) || 0)) * Math.PI / 180;
+      const v0 = 260 + Math.max(0, Math.min(1, Number(t.pow) || 0)) * 400;
+      const list = stonesNow();
+      list.push({ s: START, q: 0, c: t.c === 'b' ? 'b' : 'r', vs: Math.cos(a) * v0, vq: Math.sin(a) * v0, me: true });
+      sim = { list: list, at: t.at, mine: mine, by: t.sid, name: String(t.name || '손님').slice(0, 20), n: Number(t.n) || 0, acc: 0, age: 0 };
+      held = null;
+      beep([[180, 0.25, 'triangle']]);
+    }
+    function physics(list, sweep) {
+      list.forEach(p => {
+        if (p.out || (!p.vs && !p.vq)) return;
+        const sp = Math.hypot(p.vs, p.vq), f = (p.me && sweep ? FRIC_SWEEP : FRIC) * STEP;
+        if (sp <= f) { p.vs = 0; p.vq = 0; return; }
+        p.vs -= p.vs / sp * f; p.vq -= p.vq / sp * f;
+        p.s += p.vs * STEP; p.q += p.vq * STEP;
+        if (p.s > END || Math.abs(p.q) > HALF) { p.out = true; p.vs = 0; p.vq = 0; } // 시트 밖으로 나가면 빠진다
+      });
+      for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) { // 부딪힘(같은 무게)
+        const a = list[i], b = list[j];
+        if (a.out || b.out) continue;
+        const ds = b.s - a.s, dq = b.q - a.q, d = Math.hypot(ds, dq);
+        if (d >= RS * 2 || d === 0) continue;
+        const ns = ds / d, nq = dq / d, rel = (a.vs - b.vs) * ns + (a.vq - b.vq) * nq;
+        if (rel > 0) {
+          const jm = rel * (1 + 0.9) / 2;
+          a.vs -= jm * ns; a.vq -= jm * nq; b.vs += jm * ns; b.vq += jm * nq;
+          if (rel > 30) beep([[300 + Math.min(rel, 400), 0.06, 'square']]);
+        }
+        const o = (RS * 2 - d) / 2;
+        a.s -= ns * o; a.q -= nq * o; b.s += ns * o; b.q += nq * o;
+      }
+    }
+    function otherSweep(sid) { const p = state.otherPlayers && state.otherPlayers[sid]; return !!(p && p.curlSweep); }
+    function stepSim(dt) {
+      if (!sim) return;
+      sim.age += dt; sim.acc += Math.min(dt, 0.1);
+      const sw = sim.mine ? !!(me && me.phase === 'roll' && (holding || state.keys.Space || state.keys.KeyF)) : otherSweep(sim.by);
+      if (sim.mine && me && sw !== me.sweep) { me.sweep = sw; share({ curlSweep: sw }); }
+      sim.sweep = sw;
+      while (sim.acc >= STEP) { sim.acc -= STEP; physics(sim.list, sw); }
+      sim.list.forEach(p => { if (p.out) p.outT = (p.outT || 0) + dt; });
+      const moving = sim.list.some(p => !p.out && (p.vs || p.vq));
+      if (!moving || sim.age > 40) finish();
+    }
+    function score(stones) {
+      const arr = Object.keys(stones).map(id => stones[id]).map(p => ({ c: p.c, d: Math.hypot(p.x - TEE, p.y) }))
+        .filter(p => p.d <= RINGS[0] + RS).sort((a, b) => a.d - b.d);
+      if (!arr.length) return { r: 0, b: 0 };
+      let cnt = 0;
+      for (const p of arr) { if (p.c !== arr[0].c) break; cnt++; }
+      return { r: arr[0].c === 'r' ? cnt : 0, b: arr[0].c === 'b' ? cnt : 0 };
+    }
+    function finish() {
+      const s = sim; sim = null;
+      if (!s.mine) { held = (st.throw && st.throw.done && st.throw.at === s.at) ? null : s; return; } // 던진 사람의 최종 기록을 기다린다
+      const th = s.list.find(p => p.me);
+      let msg;
+      if (th.out) msg = '스톤이 시트 밖으로 나가 빠졌어요 😅';
+      else if (th.s < HOG) { th.out = true; msg = '빨간 선(호그 라인)을 넘지 못해 빠졌어요. 조금 더 세게!'; }
+      else {
+        const d = Math.hypot(th.s - TEE, th.q);
+        msg = d <= RINGS[3] + RS ? '🎯 한가운데! 가운데에서 ' + Math.round(d * CM) + 'cm' : d <= RINGS[0] + RS ? '🥌 과녁 안! 가운데에서 ' + Math.round(d * CM) + 'cm' : '과녁 밖에 멈췄어요';
+      }
+      const stones = {}; let i = 0;
+      s.list.forEach(p => { if (!p.out) stones['s' + (i++)] = { x: r1(p.s), y: r1(p.q), c: p.c }; });
+      const n = s.n + 1;
+      const patch = { stones: stones, n: n, 'throw/done': true };
+      if (n >= MAX_N) { const sc = score(stones); patch.last = sc; patch.red = st.red + sc.r; patch.blue = st.blue + sc.b; patch.endAt = serverNow(); }
+      if (dbOn()) ref.update(patch).catch(() => { });
+      else { // 혼자 연습
+        st.stones = stones; st.n = n; if (st.throw) st.throw.done = true;
+        if (n >= MAX_N) { st.last = patch.last; st.red = patch.red; st.blue = patch.blue; st.endAt = patch.endAt; endSeen = st.endAt; endCard(); }
+      }
+      if (me) { me.sweep = false; share({ curlSweep: false }); }
+      stop();
+      renderBoard(true);
+      toast(msg);
+    }
+
+    // 엔드가 끝나고 9초 뒤 새 엔드(누구 화면이든 먼저 본 사람이 transaction으로 한 번만)
+    function nextEnd() {
+      const fn = cur => {
+        cur = fix(cur);
+        if (cur.n < MAX_N || serverNow() - cur.endAt < 9000) return;
+        cur.n = 0; cur.end = (cur.end || 1) + 1; delete cur.stones; delete cur.throw;
+        return cur;
+      };
+      if (dbOn()) ref.transaction(fn, () => { }, false);
+      else { const r = fn(Object.assign({}, st)); if (r) { st = r; renderBoard(true); } }
+    }
+
+    // ---------- 내 던지기 ----------
+    function nearHack(r) {
+      if (!isWinterFloor() || !state.avatar) return false;
+      const h = toScreen(HACK, 0), fx = state.avatar.x + 32, fy = state.avatar.y + 90;
+      return Math.hypot(fx - h.x, (fy - h.y) * 1.3) < (r || 110);
+    }
+    function nearRink(m) {
+      if (!isWinterFloor() || !state.avatar) return false;
+      const p = fromScreen(state.avatar.x + 32, state.avatar.y + 90);
+      return p.s > -m && p.s < LEN + m && Math.abs(p.q) < WID / 2 + m;
+    }
+    function begin() {
+      const av = state.avatar, f = toScreen(HACK - 5, 0);
+      try { ICE.reset(); } catch (e) { }
+      av.x = f.x - 32; av.y = f.y - 90; av.vx = 0; av.vy = 0; av.direction = 'right';
+      me = { phase: 'aim', ang: 0, pt: Math.random() * 2, pow: 0, since: performance.now(), sweep: false };
+      holding = false;
+      buildUi(); ui.box.style.display = 'flex';
+      setPhaseUi();
+    }
+    function stop() {
+      me = null; holding = false;
+      if (ui) ui.box.style.display = 'none';
+    }
+    function release() {
+      if (!me || me.phase !== 'aim' || performance.now() - me.since < 400) return;
+      if (sim || held) { toast('🥌 스톤이 멈출 때까지 잠깐만 기다려 주세요.'); return; }
+      const t = { sid: state.mySessionId || 'me', name: String(state.avatar.name || '손님').slice(0, 40), c: 'r', ang: Math.round(me.ang * 100) / 100, pow: Math.round(me.pow * 1000) / 1000, at: serverNow(), n: 0, done: false };
+      const today = kstDay();
+      let why = '';
+      const fn = cur => {
+        cur = fix(cur);
+        if (cur.day !== today) cur = { day: today, n: 0, end: 1, red: 0, blue: 0, endAt: 0 }; // 날짜가 바뀌면 0:0
+        if (cur.n >= MAX_N) { why = 'end'; return; }
+        const th = cur.throw;
+        if (th && !th.done && serverNow() - Number(th.at) < 25000) { why = 'busy'; return; }
+        t.n = cur.n; t.c = turnC(cur.n);
+        cur.throw = t;
+        return cur;
+      };
+      me.phase = 'wait'; setPhaseUi();
+      const fail = () => {
+        if (!me) return;
+        me.phase = 'aim'; me.since = performance.now(); setPhaseUi();
+        toast(why === 'end' ? '🥌 이번 엔드가 끝났어요. 곧 새 엔드가 시작돼요!' : '🥌 다른 분이 던지는 중이에요. 잠시 뒤에 던져 주세요.');
+      };
+      const go = v => { st = fix(v); lastAt = t.at; ensureSim(st.throw); if (me) { me.phase = 'roll'; setPhaseUi(); } renderBoard(true); };
+      if (dbOn()) ref.transaction(fn, (err, ok, snap) => { if (err || !ok) { if (err) why = why || 'busy'; fail(); return; } go(snap.val()); }, false);
+      else { const r = fn(Object.assign({}, st)); if (!r) fail(); else go(r); }
+    }
+
+    // ---------- 화면 패널 ----------
+    function buildUi() {
+      if (ui) return ui;
+      const wrap = document.getElementById('world-container') || document.body;
+      const box = el('div', 'position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:70;display:none;flex-direction:column;align-items:stretch;gap:8px;padding:12px 14px;min-width:260px;' +
+        'background:rgba(15,23,42,.8);border:1px solid rgba(186,230,253,.35);border-radius:18px;color:#fff;font:600 14px/1.4 sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);user-select:none;-webkit-user-select:none;');
+      const msg = el('div', 'font-size:15px;text-align:center;min-height:21px;', '');
+      const gauge = el('div', 'position:relative;height:16px;border-radius:9px;background:linear-gradient(90deg,#334155,#64748b);overflow:hidden;');
+      const zone = el('div', 'position:absolute;top:0;bottom:0;left:35%;width:20.5%;background:rgba(74,222,128,.45);'); // 과녁에 닿는 힘(스위핑 없이)
+      const mark = el('div', 'position:absolute;top:-1px;bottom:-1px;width:5px;margin-left:-2px;border-radius:3px;background:#fde047;box-shadow:0 0 8px #fde047;');
+      gauge.appendChild(zone); gauge.appendChild(mark);
+      const glab = el('div', 'display:flex;justify-content:space-between;font-size:11px;opacity:.75;margin-top:-4px;');
+      glab.appendChild(el('span', '', '약')); glab.appendChild(el('span', '', '🎯 초록 = 과녁까지')); glab.appendChild(el('span', '', '강'));
+      const row = el('div', 'display:flex;gap:6px;');
+      const bs = 'border:0;border-radius:12px;padding:10px 12px;font:800 15px sans-serif;cursor:pointer;touch-action:none;';
+      const left = el('button', bs + 'background:rgba(255,255,255,.16);color:#fff;', '◀');
+      const act = el('button', bs + 'flex:1;background:#7dd3fc;color:#0f172a;', '🥌 던지기');
+      const right = el('button', bs + 'background:rgba(255,255,255,.16);color:#fff;', '▶');
+      row.appendChild(left); row.appendChild(act); row.appendChild(right);
+      const quit = el('button', 'border:0;border-radius:10px;padding:6px;font:700 13px sans-serif;background:rgba(248,113,113,.35);color:#fff;cursor:pointer;', '✕ 그만하기');
+      box.appendChild(msg); box.appendChild(gauge); box.appendChild(glab); box.appendChild(row); box.appendChild(quit);
+      ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
+      let turn = 0;
+      const hold = d => e => { e.preventDefault(); turn = d; };
+      [left, right].forEach((b, i) => { b.addEventListener('pointerdown', hold(i ? 1 : -1)); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => { turn = 0; })); });
+      act.addEventListener('pointerdown', e => { e.preventDefault(); holding = true; if (me && me.phase === 'aim') release(); });
+      ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => act.addEventListener(ev, () => { holding = false; }));
+      quit.addEventListener('click', () => { if (me && me.phase === 'roll') return; stop(); });
+      wrap.appendChild(box);
+      ui = { box: box, msg: msg, gauge: gauge, glab: glab, mark: mark, row: row, left: left, right: right, act: act, quit: quit, turn: () => turn };
+      return ui;
+    }
+    function setPhaseUi() {
+      if (!ui || !me) return;
+      const aim = me.phase === 'aim', roll = me.phase === 'roll';
+      ui.gauge.style.display = aim ? '' : 'none'; ui.glab.style.display = aim ? 'flex' : 'none';
+      ui.left.style.display = aim ? '' : 'none'; ui.right.style.display = aim ? '' : 'none';
+      ui.quit.style.display = roll ? 'none' : '';
+      ui.act.textContent = aim ? '🥌 던지기 (F / Space)' : roll ? '🧹 스위핑 (누르고 있기)' : '…';
+      ui.act.style.background = roll ? '#fde047' : '#7dd3fc';
+      const nc = turnC(st.n || 0);
+      ui.msg.textContent = aim ? color(nc) + ' 차례 · ◀▶로 방향, 초록 칸에서 던지기!' : roll ? '누르고 있으면 덜 멈춰서 더 멀리·곧게 가요' : '던지는 중…';
+    }
+    function updateMe(dt) {
+      if (!me) return;
+      if (!isWinterFloor() || (typeof PORTAL !== 'undefined' && PORTAL.busy())) { stop(); return; }
+      if (me.phase === 'aim') {
+        const ks = state.keys || {};
+        const d = (ks.ArrowRight ? 1 : 0) - (ks.ArrowLeft ? 1 : 0) + (ui ? ui.turn() : 0);
+        me.ang = Math.max(-8, Math.min(8, me.ang + d * 6 * dt));
+        me.pt += dt;
+        me.pow = 0.5 - 0.5 * Math.cos(me.pt * Math.PI * 2 / 1.9);
+        if (ui) ui.mark.style.left = (me.pow * 100) + '%';
+      }
+    }
+
+    // ---------- 점수판·엔드 결과 ----------
+    function renderBoard(force) {
+      const show = nearRink(260) || !!me;
+      const wrap = document.getElementById('world-container');
+      if (!wrap) return;
+      if (!board) {
+        board = el('div', 'position:absolute;right:80px;top:80px;z-index:65;display:none;min-width:210px;padding:10px 12px;border-radius:14px;background:rgba(15,23,42,.78);border:1px solid rgba(186,230,253,.3);color:#fff;font:600 13px/1.5 "Noto Sans KR",sans-serif;pointer-events:none;box-shadow:0 6px 18px rgba(0,0,0,.25);');
+        wrap.appendChild(board);
+      }
+      board.style.display = show ? 'block' : 'none';
+      if (!show && !force) return;
+      const n = st.n || 0, dots = [];
+      for (let i = 0; i < MAX_N; i++) dots.push(i < n ? (turnC(i) === 'b' ? '🔵' : '🔴') : '⚪');
+      let line = '';
+      if (sim && !sim.mine) line = '🥌 ' + sim.name + '님이 던지는 중…';
+      else if (n >= MAX_N) line = '엔드 끝! 곧 새 엔드가 시작돼요';
+      else line = '다음: ' + color(turnC(n)) + ' 차례';
+      const txt = '🥌 컬링 · ' + (st.end || 1) + '엔드' + (dbOn() ? '' : ' (혼자 연습)') + '\n' +
+        '🔴 빨강 ' + (st.red || 0) + ' : ' + (st.blue || 0) + ' 파랑 🔵  (오늘 합계)\n' + dots.join('') + '\n' + line +
+        (st.last && n === 0 && st.end > 1 ? '\n지난 엔드: ' + (st.last.r ? '빨강 ' + st.last.r + '점' : st.last.b ? '파랑 ' + st.last.b + '점' : '점수 없음') : '');
+      if (board.textContent !== txt) { board.style.whiteSpace = 'pre-line'; board.textContent = txt; }
+    }
+    function endCard() {
+      if (!nearRink(500)) return;
+      const wrap = document.getElementById('world-container');
+      if (!wrap || !st.last) return;
+      const L = st.last, win = L.r ? '🔴 빨강 ' + L.r + '점!' : L.b ? '🔵 파랑 ' + L.b + '점!' : '이번 엔드는 점수 없음';
+      const c = el('div', 'position:absolute;left:50%;top:28%;transform:translate(-50%,-50%) scale(.7);z-index:9580;padding:16px 28px;border-radius:22px;text-align:center;color:#0f172a;' +
+        'background:linear-gradient(160deg,#ffffff,#dbeafe);border:2px solid #60a5fa;box-shadow:0 18px 50px rgba(0,0,0,.35);font:800 15px/1.5 "Noto Sans KR",sans-serif;opacity:0;transition:all .3s cubic-bezier(.2,1.6,.4,1);pointer-events:none;');
+      c.appendChild(el('div', 'font-size:14px;color:#475569;', '🥌 ' + (st.end || 1) + '엔드 결과'));
+      c.appendChild(el('div', 'font-size:24px;font-weight:900;', win));
+      c.appendChild(el('div', 'font-size:14px;color:#334155;', '오늘 합계 빨강 ' + st.red + ' : ' + st.blue + ' 파랑'));
+      wrap.appendChild(c);
+      requestAnimationFrame(() => { c.style.opacity = '1'; c.style.transform = 'translate(-50%,-50%) scale(1)'; });
+      setTimeout(() => { c.style.opacity = '0'; setTimeout(() => c.remove(), 350); }, 3800);
+      beep([[523, 0.1], [659, 0.1], [784, 0.12], [1047, 0.28]]);
+    }
+
+    function update(dt) {
+      if (!tried) listen();
+      updateMe(dt);
+      stepSim(dt);
+      if (held && sim === null && performance.now() - (held.heldAt || (held.heldAt = performance.now())) > 10000) held = null;
+      for (let i = sweepFx.length - 1; i >= 0; i--) { sweepFx[i].t += dt; if (sweepFx[i].t > 0.5) sweepFx.splice(i, 1); }
+      if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      nextT -= dt;
+      if (nextT <= 0) {
+        nextT = 1;
+        if (isWinterFloor() && st.n >= MAX_N && !sim && serverNow() - st.endAt > 9000) nextEnd();
+        renderBoard(false);
+      }
+    }
+
+    // ---------- 그리기 ----------
+    function line(s1, q1, s2, q2) { const a = toScreen(s1, q1), b = toScreen(s2, q2); ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke(); }
+    function drawSheet() {
+      const c = toScreen(TEE, 0), kk = k();
+      ctx.save();
+      const cols = ['rgba(37,99,235,.42)', 'rgba(255,255,255,.6)', 'rgba(220,38,38,.45)', 'rgba(255,255,255,.8)'];
+      RINGS.forEach((r, i) => { ctx.fillStyle = cols[i]; ctx.beginPath(); ctx.ellipse(c.x, c.y, r * kk, r * S * kk, 0, 0, Math.PI * 2); ctx.fill(); });
+      ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(30,64,175,.28)';
+      line(HACK, 0, BACK, 0); line(TEE, -HALF, TEE, HALF); line(BACK, -HALF, BACK, HALF);
+      ctx.setLineDash([10, 8]); ctx.strokeStyle = 'rgba(30,64,175,.2)';
+      line(60, -HALF, END, -HALF); line(60, HALF, END, HALF); // 시트 양옆(밖으로 나가면 빠짐)
+      ctx.setLineDash([]);
+      ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(220,38,38,.5)'; line(HOG, -HALF, HOG, HALF);
+      ctx.fillStyle = 'rgba(30,41,59,.75)'; // 핵(발 받침)
+      [-9, 9].forEach(q => { const h = toScreen(HACK, q); ctx.fillRect(h.x - 5, h.y - 3, 10, 6); });
+      ctx.restore();
+    }
+    function drawStone(p, a) {
+      const pt = toScreen(p.s, p.q), kk = k(), rx = 17 * kk, ry = rx * S, h = 7 * kk, x = pt.x, y = pt.y;
+      ctx.save(); ctx.globalAlpha = a;
+      ctx.fillStyle = 'rgba(15,23,42,.22)'; ctx.beginPath(); ctx.ellipse(x + 2, y + 2, rx * 1.06, ry * 1.1, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#4b5563'; ctx.beginPath(); ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillRect(x - rx, y - h, rx * 2, h);
+      const g = ctx.createLinearGradient(x - rx, y - h - ry, x + rx, y - h + ry); g.addColorStop(0, '#e2e8f0'); g.addColorStop(1, '#94a3b8');
+      ctx.fillStyle = g; ctx.beginPath(); ctx.ellipse(x, y - h, rx, ry, 0, 0, Math.PI * 2); ctx.fill();
+      const col = p.c === 'b' ? '#2563eb' : '#dc2626';
+      ctx.fillStyle = col; ctx.beginPath(); ctx.ellipse(x, y - h, rx * 0.66, ry * 0.66, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#cbd5e1'; ctx.beginPath(); ctx.ellipse(x, y - h, rx * 0.4, ry * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = col; ctx.fillRect(x - rx * 0.5, y - h - 5, rx, 4); // 손잡이
+      ctx.restore();
+    }
+    function shown() {
+      if (sim) return sim.list;
+      if (held) return held.list;
+      return stonesNow();
+    }
+    // 캐릭터보다 먼저: 과녁·선·스톤
+    function drawUnder() {
+      if (!isWinterFloor() || !state.currentMapImg) return;
+      drawSheet();
+      const list = shown().slice();
+      if (me && (me.phase === 'aim' || me.phase === 'wait')) list.push({ s: START, q: 0, c: turnC(st.n || 0) });
+      list.sort((a, b) => toScreen(a.s, a.q).y - toScreen(b.s, b.q).y)
+        .forEach(p => { const a = p.out ? Math.max(0, 1 - (p.outT || 0) / 0.6) : 1; if (a > 0) drawStone(p, a); });
+      if (sim && sim.sweep) { // 스위핑: 스톤 앞 얼음에 솔질 자국
+        const th = sim.list.find(p => p.me);
+        if (th && !th.out && (th.vs || th.vq)) {
+          const sp = Math.hypot(th.vs, th.vq) || 1, f = toScreen(th.s + th.vs / sp * 34, th.q + th.vq / sp * 34);
+          if (Math.random() < 0.6) sweepFx.push({ x: f.x + (Math.random() - 0.5) * 22, y: f.y + (Math.random() - 0.5) * 8, t: 0 });
+        }
+      }
+      ctx.save();
+      sweepFx.forEach(s => { ctx.globalAlpha = 1 - s.t / 0.5; ctx.fillStyle = '#f0f9ff'; ctx.fillRect(s.x - 6, s.y - 1, 12, 2); });
+      ctx.restore();
+    }
+    // 캐릭터 위: 조준선·안내·던지는 사람 이름
+    function draw() {
+      if (!isWinterFloor() || !state.currentMapImg) return;
+      if (me && me.phase === 'aim') {
+        const a = me.ang * Math.PI / 180, L = 260 + me.pow * 200;
+        ctx.save(); ctx.setLineDash([8, 7]); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(250,204,21,.85)';
+        line(START, 0, START + Math.cos(a) * L, Math.sin(a) * L);
+        ctx.setLineDash([]);
+        const e = toScreen(START + Math.cos(a) * L, Math.sin(a) * L);
+        ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(e.x, e.y, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
+      } else if (!me && nearHack(240)) {
+        const h = toScreen(HACK, 0), t = performance.now() / 1000;
+        const txt = '🥌 F키(F버튼)로 컬링';
+        ctx.save(); ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+        const w = ctx.measureText(txt).width + 18, y = h.y - 150 + Math.sin(t * 3) * 2;
+        ctx.fillStyle = 'rgba(15,23,42,.72)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(h.x - w / 2, y - 15, w, 26, 13); else ctx.rect(h.x - w / 2, y - 15, w, 26); ctx.fill();
+        ctx.fillStyle = '#e0f2fe'; ctx.fillText(txt, h.x, y + 3); ctx.restore();
+      }
+      if (sim && !sim.mine) {
+        const th = sim.list.find(p => p.me);
+        if (th && !th.out) {
+          const p = toScreen(th.s, th.q);
+          ctx.save(); ctx.font = '700 12px sans-serif'; ctx.textAlign = 'center'; ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(15,23,42,.7)'; ctx.fillStyle = '#fff';
+          ctx.strokeText(sim.name, p.x, p.y - 26); ctx.fillText(sim.name, p.x, p.y - 26); ctx.restore();
+        }
+      }
+    }
+
+    function interact() {
+      if (me) { if (me.phase === 'aim') release(); return true; }
+      if (!nearHack()) return false;
+      begin();
+      return true;
+    }
+    function mount(addBtn) {
+      btnEl = addBtn('🥌', '컬링 (겨울왕국 축제장 스케이트장의 던지는 자리에서 F키)', () => {
+        if (me) { if (me.phase !== 'roll') stop(); return; }
+        if (!interact()) toast('🥌 겨울왕국 오른쪽 위 스케이트장 왼쪽 끝(검은 발 받침)으로 가면 컬링을 할 수 있어요.');
+      });
+      btnEl.style.background = 'rgba(147,197,253,.35)';
+      btnEl.style.display = 'none';
+      window.addEventListener('keydown', e => {
+        if (!me || e.repeat) return;
+        if (e.code === 'Escape' && me.phase !== 'roll') stop();
+        else if (e.code === 'Space' && me.phase === 'aim') release();
+      });
+    }
+
+    return {
+      update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me,
+      _state: () => ({ st: st, sim: sim && { n: sim.list.length, mine: sim.mine, age: sim.age }, me: me && { phase: me.phase, ang: me.ang, pow: me.pow }, db: dbOn() }),
+      _aim: (ang, pow) => { if (me && me.phase === 'aim') { me.ang = ang; me.pt = Math.acos(1 - 2 * pow) * 1.9 / (Math.PI * 2); me.pow = pow; me.since = 0; release(); } },
+      _hack: () => toScreen(HACK, 0), _toScreen: toScreen, _fromScreen: fromScreen
+    };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -6761,6 +7219,7 @@
     GUIDE.draw(); // [길잡이] 남은 길·도착 표시
     PORTAL.draw(); // [겨울왕국] 출입구 표지
     try { FISH.drawUnder(); } catch (e) { } // [같이 낚시] 낚시왕 게시판·직접 뚫은 구멍
+    try { CURL.drawUnder(); } catch (e) { } // [컬링] 과녁·스톤
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
@@ -6782,6 +7241,7 @@
 
 
     FISH.draw(); // [얼음낚시] 낚싯대·찌·잡은 물고기
+    try { CURL.draw(); } catch (e) { } // [컬링] 조준선·안내
     SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
