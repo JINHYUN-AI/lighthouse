@@ -2445,9 +2445,11 @@
         if (!state.otherPlayers[id]) {
           if (state.mapLoaded) showJoinToast(p.name || 'Guest');
           p.localSpawnTimer = 2.0;
-          if (p.personality && (!state.allBitmaps[p.personality] || Object.keys(state.allBitmaps[p.personality]).length === 0)) {
-            loadSingleAvatar(p.personality);
-          }
+        }
+        // [보이지 않는 접속자 수정] 그림이 아직 없으면 처음 한 번만이 아니라 받을 때까지 다시 불러온다
+        // (내가 들어올 때 이미 있던 사람은 캐릭터 설정을 받기 전에 한 번 시도하고 끝나 계속 안 보였음)
+        if (p.personality && (!state.allBitmaps[p.personality] || Object.keys(state.allBitmaps[p.personality]).length === 0)) {
+          loadSingleAvatar(p.personality);
         }
         if (p.message && p.msgTime !== prev.msgTime) {
           p.localMsgTime = Date.now();
@@ -2514,18 +2516,21 @@
   // [v21.0] 특정 아바타 로딩 (Promise 지원으로 로딩 시퀀스 동기화 보장)
   function loadSingleAvatar(name) {
     if (!name) return Promise.resolve();
-    if (state.allBitmaps[name] && !state.allBitmaps[name].loading) return Promise.resolve();
+    if (state.allBitmaps[name] && (state.allBitmaps[name].loading || Object.keys(state.allBitmaps[name]).length > 0)) return Promise.resolve();
+    const retry = state.avatarRetry || (state.avatarRetry = {});
+    if (retry[name] && Date.now() - retry[name] < 8000) return Promise.resolve(); // 실패 뒤 8초마다 다시
+    retry[name] = Date.now();
 
     return new Promise(resolve => {
       const folderId = (state.staffConfigs[name] ? state.staffConfigs[name].folderId : null) || state.charConfigs[name];
-      if (!folderId) return resolve();
+      if (!folderId) return resolve(); // 캐릭터 설정을 아직 못 받음 → 다음에 다시
 
       state.allBitmaps[name] = { loading: true };
-      google.script.run.withSuccessHandler(assets => {
+      google.script.run.withFailureHandler(() => { delete state.allBitmaps[name]; resolve(); }).withSuccessHandler(assets => {
         state.allBitmaps[name] = {};
-        const keys = Object.keys(assets);
+        const keys = Object.keys(assets || {});
         let loadedCount = 0;
-        if (keys.length === 0) return resolve();
+        if (keys.length === 0) { delete state.allBitmaps[name]; return resolve(); }
 
         keys.forEach(k => {
           const img = new Image();
