@@ -3829,6 +3829,24 @@
     // 모이는 장소(지도 좌표, 발 위치): 분수대 주변·길목·대문 앞·게시판·도서관 앞 / 건물 안 로비·식당 통로·회의실
     const SPOTS = [[1900, 1930], [2260, 1950], [1930, 1550], [2150, 1160], [1850, 2160], [2900, 1560], [800, 1600], [1970, 660], [2100, 560], [2540, 860]];
     const CHAT = ['😊', '💬', '🎵', '👍', '☕', '❄️', '😄'];
+    // [겨울왕국] 주민이 마을 ↔ 겨울왕국을 오간다. 겨울왕국 구역·모임 장소·출입구는 지도 크기 대비 비율(발 위치)
+    const WKEY = '겨울왕국';
+    const WZONES = [
+      { f: [0, 0.34, 0.03, 0.5] }, { f: [0.34, 0.66, 0.03, 0.5] }, { f: [0.66, 1, 0.03, 0.5] },
+      { f: [0, 0.34, 0.5, 1] }, { f: [0.34, 0.66, 0.5, 1] }, { f: [0.66, 1, 0.5, 1] }
+    ];
+    const WSPOTS = [[0.5, 0.84], [0.49, 0.67], [0.5, 0.25], [0.66, 0.68], [0.2, 0.7], [0.74, 0.45], [0.3, 0.55]];
+    const GATE = { '1': [0.567, 0.972], '겨울왕국': [0.5, 0.036] };
+    const OTHER = { '1': WKEY, '겨울왕국': '1' };
+    const worlds = {};          // 층별 길찾기 격자(돌아오면 다시 만들지 않음)
+    let curKey = null, populated = false;
+    const floorKey = () => isMainFloor() ? '1' : (isWinterFloor() ? WKEY : null);
+    const hasWinter = () => { const c = state.mapConfigs && state.mapConfigs[WKEY]; return !!(c && c.id); };
+    const zonesOf = key => key === WKEY ? WZONES : ZONES;
+    const outdoor = key => key === WKEY ? WZONES : ZONES.filter(z => !z.inside && !z.room);
+    const here = () => list.filter(v => v.floor === curKey && v.placed === curKey);
+    // 겨울왕국에는 전체의 약 30%가 머물도록: 많은 쪽은 자주 떠나고 적은 쪽으로 더 들어온다
+    const crowded = key => list.filter(v => v.floor === key).length > list.length * (key === WKEY ? 0.3 : 0.7);
 
     let list = [], groups = [], cells = [], grid = null, cols = 0, rows = 0, mask = null;
     let groupTimer = 3;
@@ -3839,6 +3857,7 @@
     const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 
     function inHouse(x, y) {
+      if (curKey !== '1') return false; // 등대의집 건물은 마을에만
       let r = false;
       for (let i = 0, j = HOUSE.length - 1; i < HOUSE.length; j = i++) {
         const a = HOUSE[i], b = HOUSE[j];
@@ -3884,13 +3903,14 @@
       room.forEach(i => grid[i] = 1);
       cells = main;
       // 안내 챗봇 담당 구역: 건물 안 + 정문 앞 / 마을
-      botZones = {
+      botZones = curKey !== '1' ? {} : {
         inside: main.filter(i => { const p = center(i); return inHouse(p.x, p.y) || (p.x > 1900 && p.x < 2400 && p.y >= 915 && p.y < 1280); }),
         village: main.filter(i => center(i).y >= TOP)
       };
 
       const hidden = p => !!(state.foregroundMask && state.foregroundMask[Math.floor(p.y) * mw + Math.floor(p.x)] === 1);
-      ZONES.forEach(z => {
+      zonesOf(curKey).forEach(z => {
+        if (z.f) { z.x0 = z.f[0] * mw; z.x1 = z.f[1] * mw; z.y0 = z.f[2] * mh; z.y1 = z.f[3] * mh; } // 겨울왕국 구역(비율)
         z.cells = z.room ? room : main.filter(i => {
           const p = center(i);
           if (p.x < z.x0 || p.x >= z.x1 || hidden(p)) return false; // 건물 뒤에 가려지는 곳은 목적지에서 제외
@@ -3978,10 +3998,10 @@
       let best = null, bd = -1;
       for (let k = 0; k < 12; k++) {
         const p = center(pick(v.zone.cells));
-        const d = list.reduce((m, o) => Math.min(m, Math.hypot(o.x - p.x, o.y - p.y)), 1e9);
+        const d = here().reduce((m, o) => o === v ? m : Math.min(m, Math.hypot(o.x - p.x, o.y - p.y)), 1e9);
         if (d > bd) { bd = d; best = p; }
       }
-      Object.assign(v, { x: best.x, y: best.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0 });
+      Object.assign(v, { x: best.x, y: best.y, path: [], mode: 'rest', wait: rand(0, 3), dir: 'down', anim: 0, group: null, bubble: '', bubbleTime: 0, greetCool: 0, hops: 0, placed: curKey });
     }
 
     // 시간대별 인원(한국 시각): [시작 시, 끝 시, 최소, 최대]. 표에 없는 09~18시는 지정 인원 전체
@@ -4000,8 +4020,7 @@
     }
 
     // 인원을 구역별 정원 비율대로 나눈다
-    function zoneQuotas() {
-      const count = villagerCount();
+    function zoneQuotas(count) {
       const q = ZONES.map(z => Math.floor(z.n * count / TOTAL));
       let left = count - q.reduce((a, b) => a + b, 0);
       ZONES.map((z, i) => ({ i: i, rest: (z.n * count) % TOTAL, tie: Math.random() }))
@@ -4010,31 +4029,72 @@
       return q;
     }
 
-    function build() {
-      mask = state.collisionMask;
+    // 이 층의 길찾기 격자로 바꾼다(처음이면 만든다). 층이 바뀌면 모여 있던 무리는 흩어진다
+    function useWorld(key) {
+      if (curKey !== key) {
+        groups.forEach(g => g.members.forEach(v => { v.group = null; if (v.mode === 'group') { v.mode = 'rest'; v.path = []; } }));
+        groups = [];
+      }
+      let w = worlds[key];
+      if (!w || w.mask !== state.collisionMask) {
+        curKey = key; mask = state.collisionMask;
+        buildGrid();
+        w = worlds[key] = { mask: mask, grid: grid, cols: cols, rows: rows, cells: cells, botZones: botZones };
+      }
+      curKey = key;
+      ({ mask, grid, cols, rows, cells, botZones } = w);
+    }
+
+    // 인원을 정해 마을(구역별 정원)과 겨울왕국(약 4분의 1)에 나눈다. 자리는 그 층을 볼 때 잡는다
+    function populate() {
       period = currentPeriod();
-      buildGrid();
+      populated = true;
       groups = []; list = [];
-      if (!cells.length) return;
+      const total = villagerCount(), nW = hasWinter() ? Math.round(total * 0.25) : 0;
       // 캐릭터 순서를 섞어 매번 다른 구역에 배치
       const order = Array.from({ length: TOTAL }, (_, i) => i + 1).sort(() => Math.random() - 0.5);
-      const quotas = zoneQuotas();
+      const quotas = zoneQuotas(total - nW);
       ZONES.forEach((z, zi) => {
         for (let i = 0; i < quotas[zi] && order.length; i++) {
-          const v = { zone: z };
-          place(v);
+          const v = { zone: z, floor: '1', placed: null, away: rand(40, 150) };
           loadSprite(v, order.pop());
           list.push(v);
         }
       });
+      for (let i = 0; i < nW && order.length; i++) {
+        const v = { zone: pick(WZONES), floor: WKEY, placed: null, away: rand(40, 150) };
+        loadSprite(v, order.pop());
+        list.push(v);
+      }
+    }
+
+    const gateCell = () => { const g = GATE[curKey]; return nearestCell(g[0] * state.currentMapImg.width, g[1] * state.currentMapImg.height); };
+
+    // 출입구를 지나 다른 곳으로 떠난다(화면에서 사라짐)
+    function leave(v) {
+      v.floor = OTHER[v.floor]; v.placed = null; v.group = null; v.path = []; v.mode = 'rest';
+      v.zone = pick(outdoor(v.floor)); v.away = rand(40, 150); v.bubbleTime = 0;
+    }
+    // 다른 곳에 있던 주민이 출입구로 들어와 걸어 들어온다
+    function arrive(v) {
+      v.floor = curKey; v.zone = pick(outdoor(curKey));
+      place(v);
+      const c = center(gateCell());
+      v.x = c.x; v.y = c.y; v.mode = 'walk';
+      v.path = findPath(v, randomCellNear(v, 200, 700));
     }
 
     // 다음 할 일 정하기
     function decide(v) {
       const r = Math.random();
       // 가끔 다른 사람과 구역을 맞바꿔 멀리 이동(구역별 인원은 유지)
+      // [겨울왕국] 가끔 출입구로 걸어가 다른 곳(마을 ↔ 겨울왕국)으로 넘어간다
+      if (hasWinter() && !v.zone.room && !v.zone.inside && Math.random() < (crowded(curKey) ? 0.1 : 0.02)) {
+        const path = findPath(v, gateCell());
+        if (path.length) { v.mode = 'travel'; v.path = path; v.hops = 0; return; }
+      }
       if (!v.zone.room && Math.random() < 0.06) {
-        const o = pick(list);
+        const o = pick(here());
         if (!o.zone.room && !o.group) { const z = v.zone; v.zone = o.zone; o.zone = z; }
       }
       if (v.hops > 0 || r < 0.25) {          // 서성이기: 근처를 짧게 오가기
@@ -4053,11 +4113,13 @@
 
     // 2~4명을 한 장소에 둥글게 모은다
     function formGroup() {
-      const spots = SPOTS.filter(s => !groups.some(g => g.spot === s));
+      const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
+      const all = curKey === WKEY ? WSPOTS.map(s => [s[0] * mw, s[1] * mh]) : SPOTS;
+      const spots = all.filter(s => !groups.some(g => g.spot[0] === s[0] && g.spot[1] === s[1]));
       if (!spots.length) return;
       const spot = pick(spots);
       const c = center(nearestCell(spot[0], spot[1]));
-      const free = list.filter(v => !v.group && !v.zone.room && Math.hypot(v.x - c.x, v.y - c.y) < 900);
+      const free = here().filter(v => !v.group && !v.zone.room && v.mode !== 'travel' && Math.hypot(v.x - c.x, v.y - c.y) < 900);
       if (free.length < 2) return;
       free.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
       const members = free.slice(0, Math.min(free.length, Math.floor(rand(2, 5))));
@@ -4088,10 +4150,23 @@
     }
 
     function update(dt) {
-      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
-      if (!state.collisionMask || !state.currentMapImg) return;
-      if (mask !== state.collisionMask || period !== currentPeriod()) build(); // 시간대가 바뀌면 인원 다시 정하기
+      const key = floorKey();
+      if (!key || !state.mapLoaded || !state.collisionMask || !state.currentMapImg) return;
+      if (key === WKEY && !hasWinter()) return;
+      useWorld(key);
+      if (!cells.length) return;
+      if (!populated || period !== currentPeriod()) populate(); // 시간대가 바뀌면 인원 다시 정하기
       dt = Math.min(dt, 0.1);
+      // 이 층에 있는데 아직 자리가 없는 주민은 자리 잡기
+      list.forEach(v => { if (v.floor === curKey && v.placed !== curKey) place(v); });
+      // 다른 곳에 있는 주민도 시간이 지나면 출입구로 넘어온다
+      if (hasWinter()) list.forEach(v => {
+        if (v.floor === curKey) return;
+        v.away -= dt;
+        if (v.away > 0) return;
+        v.away = rand(40, 150);
+        if (Math.random() < (crowded(curKey) ? 0.1 : 0.6)) arrive(v);
+      });
 
       groupTimer -= dt;
       if (groupTimer <= 0) { groupTimer = rand(6, 14); if (groups.length < 4) formGroup(); }
@@ -4111,7 +4186,7 @@
 
       newsCool -= dt;
       const me = state.avatar, meX = me.x + 32, meY = me.y + 90;
-      list.forEach(v => {
+      here().forEach(v => {
         v.bubbleTime -= dt; v.greetCool -= dt;
         // 내 캐릭터가 다가오면 멈춰 서서 인사
         if (v.reply) { v.reply.t -= dt; if (v.reply.t <= 0) { if (!(v.bubbleTime > 0 && v.bubble.length > 3)) { v.bubble = v.reply.e; v.bubbleTime = 2.5; } v.reply = null; } } // 소식 말풍선은 덮지 않음
@@ -4124,6 +4199,7 @@
 
         if (v.path.length) { step(v, dt); return; }
         v.anim = 0;
+        if (v.mode === 'travel') { leave(v); return; } // 출입구 도착 → 넘어감
         if (v.mode === 'group') { face(v, v.group.x, v.group.y); return; }
         if (v.mode === 'walk' || v.mode === 'loiter') {
           v.mode = 'rest'; v.wait = v.hops > 0 ? rand(0.4, 1.8) : rand(1, 4);
@@ -4136,10 +4212,10 @@
 
     // 기존 캐릭터와 같은 방식으로 건물 뒤/앞, 분수대 뒤/앞을 나눠 그린다
     function draw(filterBehind, fountainSort) {
-      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (!curKey || floorKey() !== curKey) return;
       if (mask !== state.collisionMask || !state.currentMapImg) return;
       const mapW = state.currentMapImg.width;
-      list.slice().sort((a, b) => a.y - b.y).forEach(v => {
+      here().sort((a, b) => a.y - b.y).forEach(v => {
         if (!v.frames) return;
         const x = v.x - 32, y = v.y - 90;
         if (shouldSkipForFountain(x, y, fountainSort)) return;
@@ -4156,13 +4232,13 @@
     }
 
     function drawBubbles() {
-      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (!curKey || floorKey() !== curKey) return;
       if (mask !== state.collisionMask) return;
       ctx.save();
       ctx.font = '18px sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      list.forEach(v => {
+      here().forEach(v => {
         if (!v.frames || !(v.bubbleTime > 0)) return;
         if (v.bubble.length > 3) { // 소식 한 줄: 둥근 상자
           ctx.font = "bold 13px 'Noto Sans KR', sans-serif";
@@ -4186,12 +4262,12 @@
 
     // 네비게이션 지도에 초록색 점으로 표시
     function drawMini(m, offsetX, offsetY, scale) {
-      if (state.currentFloor !== 1 && state.currentFloor !== '1') return;
+      if (!curKey || floorKey() !== curKey) return;
       if (mask !== state.collisionMask) return;
       m.fillStyle = '#22c55e';
       m.strokeStyle = '#ffffff';
       m.lineWidth = 1;
-      list.forEach(v => {
+      here().forEach(v => {
         m.beginPath();
         m.arc(offsetX + v.x * scale, offsetY + (v.y - 42) * scale, 3, 0, Math.PI * 2);
         m.fill();
@@ -4271,13 +4347,13 @@
     // 내 이모티콘에 근처 주민이 따라 반응
     const REPLY = { '👋': ['👋', '😊'], '😊': ['😊', '😄'], '👍': ['👍', '😄'], '👏': ['👏', '🎵'], '❤️': ['❤️', '😊'], '😂': ['😂', '😄'] };
     function react(x, y, e) {
-      list.forEach(v => {
+      here().forEach(v => {
         if (!v.frames || Math.hypot(v.x - x, v.y - y) > 240 || Math.random() > 0.65) return;
         v.reply = { e: pick(REPLY[e] || ['😊']), t: rand(0.3, 1.3) };
       });
     }
 
-    return { nav: nav, react: react, roam: roam, welcome: welcome, update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => list };
+    return { nav: nav, react: react, roam: roam, welcome: welcome, update: update, draw: draw, drawBubbles: drawBubbles, drawMini: drawMini, _list: () => (curKey && floorKey() === curKey ? here() : []), _all: () => list };
   })();
 
   function updateAIBot(dt) {
@@ -5177,7 +5253,7 @@
       return { x: t.b.x + 32, y: t.b.y + 90 };
     }
     function targets() {
-      const out = isFloor1() ? VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v })) : [];
+      const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v })); // 지금 층에 있는 주민만
       if (isFloor1()) [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
       if (!off || gameOn()) Object.keys(state.otherPlayers || {}).forEach(id => {
         const p = livePlayer(id);
@@ -5457,7 +5533,7 @@
         try { GUIDE.cancel(); } catch (e) { }
       }
       if (ph === 'result' && id && (!result || result.id !== id) && elapsed() > CD + PLAY + 1.5) result = rank(id); // 마지막 기록이 도착할 1.5초 여유
-      if (ph === 'play' && isFloor1()) villagersJoin(dt);
+      if (ph === 'play' && onSnowFloor()) villagersJoin(dt);
       renderHud(ph);
       syncT -= dt;
       if (syncT <= 0) { syncT = 1; syncButtons(); }
