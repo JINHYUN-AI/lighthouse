@@ -4807,6 +4807,8 @@
     const W_STALL = [[3160, 1595, 1], [2948, 1626, 1], [3066, 1623, 0], [3057, 1641, 0], [2993, 1651, 1], [3031, 1653, 1], [2881, 1659, 0], [2941, 1670, 0], [2862, 1676, 0], [2887, 1682, 0], [2945, 1702, 1], [2864, 1697, 0], [2873, 1703, 0], [2827, 1715, 0], [2814, 1755, 0], [2869, 1774, 0], [2669, 1783, 0], [2841, 1790, 0], [2732, 1791, 0], [2671, 1798, 0], [2828, 1794, 0], [2670, 1806, 0], [2636, 1813, 0], [2736, 1822, 1], [2606, 1843, 0], [2642, 1842, 0], [2531, 1845, 0], [2541, 1848, 0], [2558, 1857, 0], [2617, 1914, 0], [2488, 1988, 0], [2461, 1987, 0], [2471, 1994, 0]]; // 노점 전구(1=가게 안 불빛)
     const W_TREE = [[1966, 2095], [1982, 2107], [1994, 2116], [2034, 2115], [2007, 2120], [1938, 2146], [2062, 2153], [1951, 2169], [2058, 2169], [2051, 2185], [1974, 2190], [2007, 2204], [2042, 2198], [2033, 2203], [1931, 2223], [1905, 2221], [1991, 2229], [2092, 2230], [1956, 2240], [1927, 2239], [2089, 2254], [1978, 2257], [1990, 2264], [2086, 2263], [2007, 2271], [2078, 2273], [2094, 2272], [2027, 2277], [2106, 2273], [2061, 2279], [1901, 2296]]; // 트리 전구
     const W_STAR = [1998, 2013], W_TREE_C = [2000, 2190];
+    // [저녁 조명] 지도 4000x2667 기준: 매표소·안내판·썰매 대여소·스케이트 대여소·얼음성 입구에 번지는 은은한 노란 빛 [x, y, 반지름, 세기]
+    const W_SOFT = [[2428, 500, 150, 0.30], [1568, 480, 130, 0.22], [568, 1140, 160, 0.28], [3668, 1140, 160, 0.28], [1912, 1400, 210, 0.14]];
     const TREE_COLORS = ['255, 215, 120', '255, 90, 90', '120, 255, 150', '120, 180, 255', '255, 160, 230'];
     const sprites = {};
     // 색 있는 빛 방울(가운데 흰빛 → 색 → 투명)
@@ -4828,6 +4830,15 @@
       g.fillStyle = r; g.fillRect(0, 0, 128, 128);
       return (sprites.halo = c);
     }
+    // 불빛 둘레에 넓게 번지는 따뜻한 빛(더하기 합성용): 가운데 노랑 → 주황 → 투명
+    function wide() {
+      if (sprites.wide) return sprites.wide;
+      const c = document.createElement('canvas'); c.width = c.height = 128;
+      const g = c.getContext('2d'), r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      r.addColorStop(0, 'rgba(255, 200, 110, 1)'); r.addColorStop(0.35, 'rgba(255, 160, 60, 0.5)'); r.addColorStop(1, 'rgba(255, 140, 40, 0)');
+      g.fillStyle = r; g.fillRect(0, 0, 128, 128);
+      return (sprites.wide = c);
+    }
     const rnd = (i) => { const s = Math.sin(i * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); }; // 자리마다 고정된 난수
 
     function winterLights(camX, camY, vW, vH) {
@@ -4838,8 +4849,8 @@
       const put = (img, x, y, r, a) => { x *= k; y *= k; r *= k; if (!seen(x, y, r) || a <= 0) return; ctx.globalAlpha = Math.min(1, a); ctx.drawImage(img, x - r, y - r, r * 2, r * 2); };
       const kst = new Date(Date.now() + 9 * 3600000).getUTCHours(), night = kst >= 18 || kst < 6;
       ctx.save();
-      // 밤(18~06시)에는 겨울왕국에 푸른 저녁빛을 깔아 불빛이 더 돋보이게
-      if (night) { ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(18, 32, 78, 0.34)'; ctx.fillRect(camX, camY, vW, vH); }
+      // 밤(18~06시)에는 겨울왕국에 따뜻한 저녁빛(와인빛 어둠)을 깔고, 노란 불빛이 넓게 번지게 한다 (2026-12-18: 차가운 푸른빛 → 따뜻한 어둠)
+      if (night) { ctx.globalAlpha = 1; ctx.fillStyle = 'rgba(55, 8, 28, 0.50)'; ctx.fillRect(camX, camY, vW, vH); }
       // ① 빛 번짐(덧칠): 흰 눈 위에서도 노랗게 번져 보인다
       const h = halo(), boost = night ? 1.35 : 1;
       ctx.globalCompositeOperation = 'source-over';
@@ -4849,6 +4860,14 @@
       put(h, W_STAR[0], W_STAR[1], 130, (0.40 + 0.1 * Math.sin(t * 3)) * boost);
       // ② 밝은 심지(더하기 합성): 반짝임
       ctx.globalCompositeOperation = 'lighter';
+      // 밤에는 불빛 둘레를 노랗게 넓게 밝힌다(은은하게, 살짝 일렁임)
+      if (night) {
+        const wd = wide();
+        W_LAMPS.forEach((p, i) => put(wd, p[0], p[1], 190, 0.34 + 0.04 * Math.sin(t * 1.6 + i)));
+        W_STALL.forEach((p, i) => { if (p[2]) put(wd, p[0], p[1], 150, 0.26 + 0.03 * Math.sin(t * 1.4 + i)); });
+        W_SOFT.forEach((p, i) => put(wd, p[0], p[1], p[2], p[3] + 0.03 * Math.sin(t * 1.3 + i * 2)));
+        put(wd, W_TREE_C[0], W_TREE_C[1], 300, 0.30 + 0.04 * Math.sin(t * 1.2));
+      }
       const warm = dot('255, 200, 110');
       W_LAMPS.forEach((p, i) => put(warm, p[0], p[1], 48, 0.75 + 0.12 * Math.sin(t * 2.3 + i * 1.7) + 0.05 * Math.sin(t * 11 + i)));
       W_ARCH.forEach((p, i) => put(warm, p[0], p[1], 20, 0.45 + 0.45 * Math.sin(t * 3.2 + i * 1.9)));
