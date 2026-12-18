@@ -6714,7 +6714,7 @@
     }
 
     return {
-      update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me, openBoard: openBoard,
+      update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me, openBoard: openBoard, fireworks: fireworks,
       _game: g => { game = g; }, _board: b => { board = b; }, _state: () => ({ phase: phase(), score: myScore, result: result, board: rows('best') }), drill: drill, inPond: inPond,
       freeHole: freeHole, stand: stand, hole: hole, randomKind: () => { let x; do { x = pickKind(); } while (x.junk && Math.random() < 0.7); return x; },
       _me: () => me && { hole: me.hole, phase: me.phase, prog: me.prog }, _force: p => { if (me && p === 'bite') bite(); if (me && p === 'land' && me.phase === 'reel') me.prog = 1; }
@@ -6749,6 +6749,8 @@
     let sim = null, held = null, me = null;
     let ref = null, tried = false, dbOk = false, skew = 0, lastAt = 0, endSeen = -1, ui = null, board = null, btnEl = null;
     let holding = false, nextT = 0, sweepFx = [];
+    let game = null, joinedId = '', myTeam = '', hud = null, hudTxt = null, goBtn = null, bigNum = null, resEl = null, result = null, dismissed = '', playBtn = null, lastKey = '';
+    const doneIds = {};
 
     const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
     const toScreen = (s, q) => { const kk = k(); return { x: (ag[0] + U[0] * s + W[0] * (WID / 2 + q)) * kk, y: (ag[1] + U[1] * s + W[1] * (WID / 2 + q)) * S * kk }; };
@@ -6783,6 +6785,8 @@
       if (v.stones && typeof v.stones === 'object') o.stones = v.stones;
       if (v.throw && typeof v.throw === 'object') o.throw = v.throw;
       if (v.last && typeof v.last === 'object') o.last = { r: Number(v.last.r) || 0, b: Number(v.last.b) || 0 };
+      if (v.mid) o.mid = String(v.mid).slice(0, 40);
+      if (v.matchDone) o.matchDone = Number(v.matchDone) || 0;
       return o;
     }
     const dbOn = () => dbOk && !!ref;
@@ -6794,6 +6798,7 @@
         ref = db.ref('curling');
         dbOk = true;
         ref.on('value', s => onState(s.val()), () => { dbOk = false; }); // 규칙이 없으면 혼자 연습
+        db.ref('curlGame').on('value', s => { game = s.val(); }, () => { });
       } catch (e) { dbOk = false; }
     }
     function onState(v) {
@@ -6883,10 +6888,11 @@
       const n = s.n + 1;
       const patch = { stones: stones, n: n, 'throw/done': true };
       if (n >= MAX_N) { const sc = score(stones); patch.last = sc; patch.red = st.red + sc.r; patch.blue = st.blue + sc.b; patch.endAt = serverNow(); }
+      if (n >= MAX_N && st.mid && game && st.mid === game.id && (st.end || 1) >= ENDS) patch.matchDone = serverNow(); // 대회 마지막 엔드
       if (dbOn()) ref.update(patch).catch(() => { });
       else { // 혼자 연습
         st.stones = stones; st.n = n; if (st.throw) st.throw.done = true;
-        if (n >= MAX_N) { st.last = patch.last; st.red = patch.red; st.blue = patch.blue; st.endAt = patch.endAt; endSeen = st.endAt; endCard(); }
+        if (n >= MAX_N) { st.last = patch.last; st.red = patch.red; st.blue = patch.blue; st.endAt = patch.endAt; if (patch.matchDone) st.matchDone = patch.matchDone; endSeen = st.endAt; endCard(); }
       }
       if (me) { me.sweep = false; share({ curlSweep: false }); }
       stop();
@@ -6900,6 +6906,7 @@
         cur = fix(cur);
         if (cur.n < MAX_N || serverNow() - cur.endAt < 9000) return;
         cur.n = 0; cur.end = (cur.end || 1) + 1; delete cur.stones; delete cur.throw;
+        if (cur.matchDone) { delete cur.mid; delete cur.matchDone; cur.end = 1; cur.red = 0; cur.blue = 0; } // 대회가 끝나면 다시 자유 연습
         return cur;
       };
       if (dbOn()) ref.transaction(fn, () => { }, false);
@@ -6940,6 +6947,8 @@
         cur = fix(cur);
         if (cur.day !== today) cur = { day: today, n: 0, end: 1, red: 0, blue: 0, endAt: 0 }; // 날짜가 바뀌면 0:0
         if (cur.n >= MAX_N) { why = 'end'; return; }
+        if (cur.mid && game && cur.mid === game.id && gphase() === 'count') { why = 'count'; return; }
+        if (cur.mid && game && cur.mid === game.id && gphase() === 'play' && joinedId === game.id && myTeam !== turnC(cur.n) && teamHere(turnC(cur.n))) { why = 'team'; return; } // 대회 중에는 자기 팀 차례에
         const th = cur.throw;
         if (th && !th.done && serverNow() - Number(th.at) < 25000) { why = 'busy'; return; }
         t.n = cur.n; t.c = turnC(cur.n);
@@ -6950,7 +6959,7 @@
       const fail = () => {
         if (!me) return;
         me.phase = 'aim'; me.since = performance.now(); setPhaseUi();
-        toast(why === 'end' ? '🥌 이번 엔드가 끝났어요. 곧 새 엔드가 시작돼요!' : '🥌 다른 분이 던지는 중이에요. 잠시 뒤에 던져 주세요.');
+        toast(why === 'end' ? '🥌 이번 엔드가 끝났어요. 곧 새 엔드가 시작돼요!' : why === 'count' ? '🥌 대회 시작 전이에요. 카운트다운이 끝나면 던져 주세요!' : why === 'team' ? '🥌 지금은 ' + color(turnC(st.n || 0)) + ' 팀 차례예요. 우리 팀 차례를 기다려 주세요!' : '🥌 다른 분이 던지는 중이에요. 잠시 뒤에 던져 주세요.');
       };
       const go = v => { st = fix(v); lastAt = t.at; ensureSim(st.throw); if (me) { me.phase = 'roll'; setPhaseUi(); } renderBoard(true); };
       if (dbOn()) ref.transaction(fn, (err, ok, snap) => { if (err || !ok) { if (err) why = why || 'busy'; fail(); return; } go(snap.val()); }, false);
@@ -7038,8 +7047,9 @@
       if (sim && !sim.mine) line = '🥌 ' + sim.name + '님이 던지는 중…';
       else if (n >= MAX_N) line = '엔드 끝! 곧 새 엔드가 시작돼요';
       else line = '다음: ' + color(turnC(n)) + ' 차례';
-      const txt = '🥌 컬링 · ' + (st.end || 1) + '엔드' + (dbOn() ? '' : ' (혼자 연습)') + '\n' +
-        '🔴 빨강 ' + (st.red || 0) + ' : ' + (st.blue || 0) + ' 파랑 🔵  (오늘 합계)\n' + dots.join('') + '\n' + line +
+      const match = !!(st.mid && game && st.mid === game.id);
+      const txt = '🥌 컬링' + (match ? ' 대회' : '') + ' · ' + (st.end || 1) + '엔드' + (match ? '/' + ENDS : '') + (dbOn() ? '' : ' (혼자 연습)') + '\n' +
+        '🔴 빨강 ' + (st.red || 0) + ' : ' + (st.blue || 0) + ' 파랑 🔵  ' + (match ? '(대회 점수)' : '(오늘 합계)') + '\n' + (match && myTeam ? '나는 ' + color(myTeam) + ' 팀\n' : '') + dots.join('') + '\n' + line +
         (st.last && n === 0 && st.end > 1 ? '\n지난 엔드: ' + (st.last.r ? '빨강 ' + st.last.r + '점' : st.last.b ? '파랑 ' + st.last.b + '점' : '점수 없음') : '');
       if (board.textContent !== txt) { board.style.whiteSpace = 'pre-line'; board.textContent = txt; }
     }
@@ -7047,25 +7057,157 @@
       if (!nearRink(500)) return;
       const wrap = document.getElementById('world-container');
       if (!wrap || !st.last) return;
+      if (st.matchDone) return; // 대회 마지막 엔드는 대회 결과 카드가 대신 뜬다
       const L = st.last, win = L.r ? '🔴 빨강 ' + L.r + '점!' : L.b ? '🔵 파랑 ' + L.b + '점!' : '이번 엔드는 점수 없음';
       const c = el('div', 'position:absolute;left:50%;top:28%;transform:translate(-50%,-50%) scale(.7);z-index:9580;padding:16px 28px;border-radius:22px;text-align:center;color:#0f172a;' +
         'background:linear-gradient(160deg,#ffffff,#dbeafe);border:2px solid #60a5fa;box-shadow:0 18px 50px rgba(0,0,0,.35);font:800 15px/1.5 "Noto Sans KR",sans-serif;opacity:0;transition:all .3s cubic-bezier(.2,1.6,.4,1);pointer-events:none;');
       c.appendChild(el('div', 'font-size:14px;color:#475569;', '🥌 ' + (st.end || 1) + '엔드 결과'));
       c.appendChild(el('div', 'font-size:24px;font-weight:900;', win));
-      c.appendChild(el('div', 'font-size:14px;color:#334155;', '오늘 합계 빨강 ' + st.red + ' : ' + st.blue + ' 파랑'));
+      c.appendChild(el('div', 'font-size:14px;color:#334155;', (st.mid ? '대회 점수' : '오늘 합계') + ' 빨강 ' + st.red + ' : ' + st.blue + ' 파랑'));
       wrap.appendChild(c);
       requestAnimationFrame(() => { c.style.opacity = '1'; c.style.transform = 'translate(-50%,-50%) scale(1)'; });
       setTimeout(() => { c.style.opacity = '0'; setTimeout(() => c.remove(), 350); }, 3800);
       beep([[523, 0.1], [659, 0.1], [784, 0.12], [1047, 0.28]]);
     }
 
+    // ---------- 컬링 대회(전체 게임) ----------
+    const ADMIN = 'admin@light4u.kr', GCD = 20, GMAX = 900, ENDS = 2;
+    const isAdmin = () => String(state.userEmail || '').trim().toLowerCase() === ADMIN;
+    function gphase() {
+      if (!game || typeof game.startAt !== 'number' || !game.id) return '';
+      if (doneIds[game.id] || (st.mid === game.id && st.matchDone)) return 'over';
+      const t = (serverNow() - game.startAt) / 1000;
+      if (t < -30 || t > GCD + GMAX) return '';
+      return t < GCD ? 'count' : 'play';
+    }
+    const inMatch = () => gphase() === 'play' && st.mid === game.id;
+    function toMap(s, q) { return { x: ag[0] + U[0] * s + W[0] * (WID / 2 + q), y: (ag[1] + U[1] * s + W[1] * (WID / 2 + q)) * S }; } // 4000 기준
+    function goRink() {
+      if (isWinterFloor()) { // 겨울왕국 안이면 바로 스케이트장 앞으로
+        const f = toScreen(HACK - 60, 0), av = state.avatar;
+        try { ICE.reset(); } catch (e) { }
+        av.x = f.x - 32; av.y = f.y - 90; av.vx = 0; av.vy = 0;
+        return;
+      }
+      const m = toMap(HACK - 60, 0);
+      try { if (!PORTAL.busy()) PORTAL._go(WINTER_KEY, { fx: m.x / 4000, fy: m.y / 2667 }, '🥌 컬링 대회 스케이트장으로 가는 중…'); } catch (e) { }
+    }
+    function members(id) { // 이번 대회 팀원(나 포함)
+      const out = [];
+      if (joinedId === id && myTeam) out.push({ name: String(state.avatar.name || '나'), team: myTeam, me: true, floor: state.currentFloor, x: state.avatar.x, y: state.avatar.y });
+      Object.keys(state.otherPlayers || {}).forEach(pid => {
+        const p = state.otherPlayers[pid];
+        if (pid === state.mySessionId || !p || p.curlGameId !== id || (p.curlTeam !== 'r' && p.curlTeam !== 'b')) return;
+        out.push({ name: String(p.name || '손님').slice(0, 20), team: p.curlTeam, floor: p.floor, x: p.x, y: p.y });
+      });
+      return out;
+    }
+    function teamHere(c) { // 그 팀 사람이 스케이트장 근처에 있는지
+      if (!isWinterFloor()) return true;
+      return members(joinedId).some(m => {
+        if (m.team !== c || m.floor !== WINTER_KEY) return false;
+        const f = fromScreen(m.x + 32, m.y + 90);
+        return f.s > -300 && f.s < LEN + 300 && Math.abs(f.q) < WID / 2 + 300;
+      });
+    }
+    function join(id) {
+      joinedId = id;
+      let r = 0, b = 0;
+      members(id).forEach(m => { if (!m.me) { if (m.team === 'b') b++; else r++; } });
+      myTeam = r < b ? 'r' : b < r ? 'b' : (Math.random() < 0.5 ? 'r' : 'b'); // 적은 팀으로
+      share({ curlGameId: id, curlTeam: myTeam });
+      beep([[523, 0.1], [659, 0.1], [784, 0.16]]);
+    }
+    function startGame() {
+      if (!isAdmin()) return;
+      const p = gphase();
+      if (p === 'count' || p === 'play') { toast('이미 컬링 대회가 진행 중이에요.'); return; }
+      if (!dbOn()) { toast('접속 서버에 연결되지 않아 대회를 열 수 없어요. (DB 규칙 반영 필요)'); return; }
+      if (!confirm('🥌 컬링 대회를 열까요?\n접속한 모든 분께 20초 동안 스케이트장으로 모이라는 안내 후,\n빨강·파랑 팀으로 나눠 ' + ENDS + '엔드(' + ENDS * MAX_N + '개)를 겨룹니다. 지금 판은 새로 시작해요.')) return;
+      const id = 'c' + Date.now().toString(36);
+      ref.set({ day: kstDay(), n: 0, end: 1, red: 0, blue: 0, endAt: 0, mid: id })
+        .then(() => db.ref('curlGame').set({ startAt: firebase.database.ServerValue.TIMESTAMP, id: id, by: String(state.avatar.name || '').slice(0, 40) }))
+        .catch(() => toast('대회를 열지 못했어요. (DB 규칙 반영 필요)'));
+    }
+    function tickGame() {
+      const ph = gphase(), id = game && game.id;
+      if ((ph === 'count' || ph === 'play') && id && joinedId !== id) join(id);
+      if (id && !doneIds[id] && st.mid === id && st.matchDone) { // 대회 끝: 결과를 붙잡아 둔다(판은 곧 새로 시작)
+        doneIds[id] = true;
+        if (joinedId === id) {
+          const ms = members(id).filter(m => m.floor === WINTER_KEY || m.me);
+          result = { id: id, red: st.red, blue: st.blue, r: ms.filter(m => m.team === 'r').map(m => m.name + (m.me ? '(나)' : '')), b: ms.filter(m => m.team === 'b').map(m => m.name + (m.me ? '(나)' : '')), at: performance.now() };
+          try { FISH.fireworks(4); } catch (e) { }
+          beep([[523, 0.12], [659, 0.12], [784, 0.12], [1047, 0.32]]);
+        }
+      }
+      renderHud(ph);
+    }
+    function renderHud(ph) {
+      const wrap = document.getElementById('world-container');
+      if (!wrap) return;
+      if (!hud) {
+        hud = el('div', 'position:absolute;left:50%;top:14px;transform:translateX(-50%);z-index:9500;display:none;align-items:center;gap:10px;padding:8px 16px;border-radius:22px;background:rgba(30,58,138,.92);color:#fff;font:700 15px "Noto Sans KR",sans-serif;max-width:94vw;box-shadow:0 6px 20px rgba(0,0,0,.3);pointer-events:none;');
+        hudTxt = el('span', 'text-align:center;');
+        goBtn = el('button', 'pointer-events:auto;flex:none;border:0;border-radius:12px;padding:5px 12px;font:800 14px "Noto Sans KR",sans-serif;background:#facc15;color:#0f172a;cursor:pointer;', '🚀 스케이트장으로 가기');
+        ['pointerdown', 'touchstart'].forEach(ev => goBtn.addEventListener(ev, e => e.stopPropagation()));
+        goBtn.addEventListener('click', e => { e.stopPropagation(); goRink(); });
+        hud.appendChild(hudTxt); hud.appendChild(goBtn);
+        bigNum = el('div', 'position:absolute;left:50%;top:42%;transform:translate(-50%,-50%);z-index:9500;pointer-events:none;display:none;color:#fff;font:900 110px "Outfit","Noto Sans KR",sans-serif;text-shadow:0 0 24px rgba(96,165,250,.95),0 6px 18px rgba(0,0,0,.5);');
+        wrap.appendChild(hud); wrap.appendChild(bigNum);
+      }
+      let key = ph;
+      if ((ph === 'count' || ph === 'play') && joinedId === game.id) {
+        const t = (serverNow() - game.startAt) / 1000, sec = Math.max(1, Math.ceil(GCD - t)), near = nearRink(300);
+        const mine = color(myTeam) + ' 팀';
+        const txt = ph === 'count' ? '🥌 컬링 대회 시작까지 ' + sec + '초 · 나는 ' + mine + ' · 스케이트장으로 모이세요!'
+          : '🥌 컬링 대회 ' + Math.min(st.end || 1, ENDS) + '/' + ENDS + '엔드 · 🔴 ' + (st.red || 0) + ' : ' + (st.blue || 0) + ' 🔵 · ' + (st.n >= MAX_N ? '엔드 정리 중' : '지금 ' + color(turnC(st.n || 0)) + ' 차례') + ' · 나는 ' + mine;
+        key += txt + near;
+        if (key !== lastKey) {
+          hudTxt.textContent = txt;
+          goBtn.style.display = near ? 'none' : '';
+          bigNum.textContent = !near ? '' : ph === 'count' ? String(sec) : (t < GCD + 1.2 ? '시작!' : '');
+          let n = 0;
+          try { const sp = SNOW._state().phase; if (sp === 'count' || sp === 'play') n++; } catch (e) { }
+          try { const fp = FISH._state().phase; if (fp === 'count' || fp === 'play') n++; } catch (e) { }
+          hud.style.top = (14 + n * 46) + 'px';
+        }
+        hud.style.display = 'flex';
+        bigNum.style.display = bigNum.textContent ? 'block' : 'none';
+      } else { hud.style.display = 'none'; bigNum.style.display = 'none'; }
+      lastKey = key;
+      const showRes = result && game && result.id === game.id && dismissed !== result.id && performance.now() - result.at < 25000;
+      if (showRes && !resEl) drawResult(wrap);
+      if (!showRes && resEl) { resEl.remove(); resEl = null; }
+    }
+    function drawResult(wrap) {
+      const R = result, win = R.red > R.blue ? '🔴 빨강 팀 우승!' : R.blue > R.red ? '🔵 파랑 팀 우승!' : '🤝 무승부!';
+      resEl = el('div', 'position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:9600;width:min(380px,88vw);max-height:72vh;overflow:auto;background:rgba(15,23,42,.95);border:1px solid rgba(147,197,253,.4);border-radius:18px;padding:18px;color:#fff;font:15px "Noto Sans KR",sans-serif;box-shadow:0 16px 40px rgba(0,0,0,.45);text-align:center;');
+      ['pointerdown', 'touchstart', 'click'].forEach(ev => resEl.addEventListener(ev, e => e.stopPropagation()));
+      resEl.appendChild(el('div', 'font-weight:800;font-size:15px;opacity:.8;', '🏆 컬링 대회 결과'));
+      resEl.appendChild(el('div', 'font-weight:900;font-size:26px;margin:6px 0;', win));
+      resEl.appendChild(el('div', 'font-weight:900;font-size:22px;margin-bottom:10px;', '🔴 ' + R.red + ' : ' + R.blue + ' 🔵'));
+      [['r', '🔴 빨강 팀', R.r], ['b', '🔵 파랑 팀', R.b]].forEach(t => {
+        const box = el('div', 'text-align:left;padding:8px 10px;margin:4px 0;border-radius:10px;background:' + (t[0] === 'r' ? 'rgba(220,38,38,.22)' : 'rgba(37,99,235,.25)') + ';');
+        box.appendChild(el('div', 'font-weight:800;margin-bottom:2px;', t[1]));
+        box.appendChild(el('div', 'font-size:13px;opacity:.9;', t[2].length ? t[2].join(', ') : '(참가자 없음)'));
+        resEl.appendChild(box);
+      });
+      const close = el('button', 'display:block;margin:12px auto 0;padding:8px 26px;border:0;border-radius:10px;background:#3b82f6;color:#fff;font:700 15px "Noto Sans KR",sans-serif;cursor:pointer;', '닫기');
+      close.onclick = e => { e.stopPropagation(); dismissed = R.id; if (resEl) { resEl.remove(); resEl = null; } };
+      resEl.appendChild(close);
+      wrap.appendChild(resEl);
+    }
+
     function update(dt) {
       if (!tried) listen();
+      tickGame();
       updateMe(dt);
       stepSim(dt);
       if (held && sim === null && performance.now() - (held.heldAt || (held.heldAt = performance.now())) > 10000) held = null;
       for (let i = sweepFx.length - 1; i >= 0; i--) { sweepFx[i].t += dt; if (sweepFx[i].t > 0.5) sweepFx.splice(i, 1); }
       if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      if (playBtn) { const on = gphase() === 'count' || gphase() === 'play'; playBtn.style.display = isAdmin() && isWinterFloor() ? '' : 'none'; playBtn.style.opacity = on ? '.45' : '1'; }
       nextT -= dt;
       if (nextT <= 0) {
         nextT = 1;
@@ -7171,6 +7313,9 @@
       });
       btnEl.style.background = 'rgba(147,197,253,.35)';
       btnEl.style.display = 'none';
+      playBtn = addBtn('🏆', '컬링 대회 열기 (관리자 전용) · 20초 모이기 후 빨강·파랑 팀 ' + ENDS + '엔드', startGame);
+      playBtn.style.background = 'rgba(96,165,250,.45)';
+      playBtn.style.display = 'none';
       window.addEventListener('keydown', e => {
         if (!me || e.repeat) return;
         if (e.code === 'Escape' && me.phase !== 'roll') stop();
@@ -7182,7 +7327,7 @@
       update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me,
       _state: () => ({ st: st, sim: sim && { n: sim.list.length, mine: sim.mine, age: sim.age }, me: me && { phase: me.phase, ang: me.ang, pow: me.pow }, db: dbOn() }),
       _aim: (ang, pow, q) => { if (me && me.phase === 'aim') { me.ang = ang; me.q = q || 0; me.pt = Math.acos(1 - 2 * pow) * 1.9 / (Math.PI * 2); me.pow = pow; me.since = 0; release(); } },
-      _hack: () => toScreen(HACK, 0), _toScreen: toScreen, _fromScreen: fromScreen
+      _hack: () => toScreen(HACK, 0), _game: g => { game = g; }, _team: () => ({ joinedId: joinedId, myTeam: myTeam, phase: gphase(), result: result }), _setSt: v => onState(v), _toScreen: toScreen, _fromScreen: fromScreen
     };
   })();
 
