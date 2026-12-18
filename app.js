@@ -3518,11 +3518,33 @@
      ════════════════════════════════════════════════════════════ */
   const ICE = (() => {
     let svx = 0, svy = 0;
+    // [눈썰매장] 겨울왕국 왼쪽 위 비탈(4000 기준 좌표, 발 위치). 내리막 방향은 밧줄 방향(오른쪽 아래)
+    const SLOPE = [[300, 620], [520, 420], [800, 440], [1360, 850], [850, 1100]];
+    const DX = 0.78, DY = 0.62;
+    function onSlope(fx, fy) {
+      const k = state.currentMapImg ? state.currentMapImg.width / 4000 : 1;
+      let r = false;
+      for (let i = 0, j = SLOPE.length - 1; i < SLOPE.length; j = i++) {
+        const xi = SLOPE[i][0] * k, yi = SLOPE[i][1] * k, xj = SLOPE[j][0] * k, yj = SLOPE[j][1] * k;
+        if ((yi > fy) !== (yj > fy) && fx < (xj - xi) * (fy - yi) / (yj - yi) + xi) r = !r;
+      }
+      return r;
+    }
     function step(av, ix, iy, dt, free) {
       const pushing = !!(ix || iy);
-      const k = 1 - Math.exp(-(pushing ? 2.6 : 0.9) * dt); // 누르면 천천히 붙고, 떼면 천천히 멈춘다
+      const slope = onSlope(av.x + 32, av.y + 90);
+      let up = false;
+      if (slope && pushing) { // 오르막은 느리게(최대 0.35배), 내리막은 매우 빠르게(최대 2.8배)
+        const along = (ix * DX + iy * DY) / Math.hypot(ix, iy);
+        const m = along > 0 ? 1 + 1.8 * along : 1 + 0.65 * along;
+        up = along < -0.2;
+        ix *= m; iy *= m;
+      }
+      const k = 1 - Math.exp(-(pushing ? (slope ? 3.2 : 2.6) : (slope ? 0.25 : 0.9)) * dt); // 누르면 천천히 붙고, 떼면 천천히 멈춘다(비탈에선 잘 안 멈춤)
       svx += (ix - svx) * k; svy += (iy - svy) * k;
-      if (!pushing && Math.hypot(svx, svy) < 12) { svx = 0; svy = 0; }
+      if (slope && !up) { svx += DX * 260 * dt; svy += DY * 260 * dt; } // 비탈에서는 아래로 미끄러져 내려간다
+      if (slope) { const sp = Math.hypot(svx, svy); if (sp > 760) { svx *= 760 / sp; svy *= 760 / sp; } }
+      if (!pushing && !slope && Math.hypot(svx, svy) < 12) { svx = 0; svy = 0; }
       let x = av.x + svx * dt, y = av.y + svy * dt;
       if (!free && isColliding(x, y)) { // 벽에 부딪히면 그 방향만 살짝 튕긴다
         if (!isColliding(x, av.y)) { y = av.y; svy *= -0.25; }
@@ -3531,7 +3553,7 @@
       }
       return { x: x, y: y, vx: svx, vy: svy, moving: x !== av.x || y !== av.y };
     }
-    return { on: () => isWinterFloor(), step: step, reset: () => { svx = 0; svy = 0; } };
+    return { on: () => isWinterFloor(), step: step, onSlope: onSlope, reset: () => { svx = 0; svy = 0; } };
   })();
 
   const PORTAL = (() => {
