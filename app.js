@@ -4900,6 +4900,230 @@
 
   /* [벽 가림] 벽마다 밑선(땅에 닿는 높이)을 계산해, 발보다 아래까지 내려온 벽만 캐릭터를 가린다.
      (발이 벽면 영역에 들어간 캐릭터만 해당. 위쪽에 있는 담장 등은 캐릭터 뒤에 남는다) */
+  /* [겨울왕국 얼음 연출] 얼음 조각상이 살짝 움직이고(숨쉬기·흔들림), 얼음 표면에 윤기(빛 띠)와 반짝임이 흐른다.
+     - 지도 그림은 외부 주소라 픽셀 색을 읽을 수 없다 → 벽면(가림) 지도 모양 + 캔버스 합성만으로 만든다
+     - 물체 모양: 시작점(seeds)에서 벽면 지도를 따라 이어진 부분(가는 밧줄은 끊고), 가로등 자리는 뺀다
+     - 조각상 몸은 받침 윗면(base) 위쪽만 떼어 내 움직이고, 원래 자리는 둘레 눈 색을 번지게 해 메운다
+     - 캐릭터보다 먼저 그리므로 앞뒤 가림(OCC)은 그대로 맞는다 */
+  const ICEFX = (() => {
+    // 4000 기준 좌표: 상자 [x0,y0,x1,y1], 시작점, 받침 윗면(base), 뺄 곳(가로등 등)
+    const DEFS = [
+      { box: [1150, 780, 2900, 1900], seeds: [[2000, 1100], [1380, 1460], [1450, 1320], [2300, 1790], [2700, 1400], [1700, 1250]],
+        cut: [[1160, 1240, 1265, 1330], [1198, 1320, 1222, 1500], [2725, 1180, 2830, 1280], [2763, 1270, 2787, 1420], [1895, 1610, 2005, 1705], [1935, 1700, 1960, 1890]], castle: true, glints: 80 },
+      { box: [770, 1545, 1160, 1915], seeds: [[940, 1720], [960, 1830]], base: 1792, fig: [940, 1720], move: 'dragon', glints: 16 },
+      { box: [340, 1785, 710, 2125], seeds: [[480, 1960], [500, 2060]], base: 2030, fig: [480, 1960], move: 'sway', glints: 12 },
+      { box: [1220, 1805, 1590, 2125], seeds: [[1350, 1950], [1400, 2060]], base: 2036, fig: [1350, 1950], move: 'breathe', glints: 12 },
+      { box: [790, 1945, 1120, 2420], seeds: [[950, 2150], [950, 2300]], glints: 14 }
+    ];
+    let built = null, objs = [], tmp = null, tctx = null, star = null;
+
+    function canvas(w, h) { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+    function maskCanvas(sh, w, h) {
+      const m = canvas(w, h), mc = m.getContext('2d'), md = mc.createImageData(w, h);
+      for (let i = 0; i < w * h; i++) if (sh[i]) md.data[i * 4 + 3] = 255;
+      mc.putImageData(md, 0, 0);
+      return m;
+    }
+    // 지도 조각을 모양대로 오려 낸 그림
+    function cutout(img, x0, y0, w, h, mask, op) {
+      const c = canvas(w, h), cc = c.getContext('2d');
+      cc.drawImage(img, -x0, -y0);
+      cc.globalCompositeOperation = op || 'destination-in';
+      cc.drawImage(mask, 0, 0);
+      return c;
+    }
+
+    function build() {
+      const img = state.currentMapImg, fg = state.foregroundMask;
+      if (!img || !fg) return;
+      built = img; objs = [];
+      const k = img.width / 4000, mw = img.width, mh = img.height;
+      let maxW = 1, maxH = 1;
+      for (const d of DEFS) {
+        const x0 = Math.max(0, Math.round(d.box[0] * k)), y0 = Math.max(0, Math.round(d.box[1] * k));
+        const x1 = Math.min(mw, Math.round(d.box[2] * k)), y1 = Math.min(mh, Math.round(d.box[3] * k));
+        const w = x1 - x0, h = y1 - y0;
+        if (w < 8 || h < 8) continue;
+        const raw = new Uint8Array(w * h);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) raw[y * w + x] = fg[(y0 + y) * mw + x0 + x];
+        (d.cut || []).forEach(r => {
+          for (let y = Math.max(0, Math.round(r[1] * k) - y0); y < Math.min(h, Math.round(r[3] * k) - y0); y++)
+            for (let x = Math.max(0, Math.round(r[0] * k) - x0); x < Math.min(w, Math.round(r[2] * k) - x0); x++) raw[y * w + x] = 0;
+        });
+        // 가는 밧줄(두께 4px 이하)을 끊은 속살
+        const core = new Uint8Array(w * h);
+        for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) {
+          const i = y * w + x;
+          if (raw[i] && raw[i - 2] && raw[i + 2] && raw[i - 2 * w] && raw[i + 2 * w] && raw[i - 2 * w - 2] && raw[i + 2 * w + 2] && raw[i - 2 * w + 2] && raw[i + 2 * w - 2]) core[i] = 1;
+        }
+        const flood = (seeds, maxY) => {
+          const out = new Uint8Array(w * h), st = [];
+          seeds.forEach(s => {
+            let sx = Math.round(s[0] * k) - x0, sy = Math.round(s[1] * k) - y0;
+            for (let r = 0; r < 30; r++) { // 가장 가까운 속살 찾기
+              let hit = -1;
+              for (let dy = -r; dy <= r && hit < 0; dy++) for (let dx = -r; dx <= r; dx++) {
+                const x = sx + dx, y = sy + dy;
+                if (x >= 0 && y >= 0 && x < w && y < maxY && core[y * w + x]) { hit = y * w + x; break; }
+              }
+              if (hit >= 0) { if (!out[hit]) { out[hit] = 1; st.push(hit); } break; }
+            }
+          });
+          while (st.length) {
+            const i = st.pop(), x = i % w, y = (i / w) | 0;
+            if (x > 0 && !out[i - 1] && core[i - 1]) { out[i - 1] = 1; st.push(i - 1); }
+            if (x < w - 1 && !out[i + 1] && core[i + 1]) { out[i + 1] = 1; st.push(i + 1); }
+            if (y > 0 && !out[i - w] && core[i - w]) { out[i - w] = 1; st.push(i - w); }
+            if (y < maxY - 1 && !out[i + w] && core[i + w]) { out[i + w] = 1; st.push(i + w); }
+          }
+          // 깎인 가장자리 2px를 원래 벽면 범위 안에서 되살린다
+          for (let pass = 0; pass < 2; pass++) {
+            const add = [];
+            for (let y = 1; y < Math.min(h, maxY) - 1; y++) for (let x = 1; x < w - 1; x++) {
+              const i = y * w + x;
+              if (!out[i] && raw[i] && (out[i - 1] || out[i + 1] || out[i - w] || out[i + w])) add.push(i);
+            }
+            add.forEach(i => { out[i] = 1; });
+          }
+          return out;
+        };
+        const shape = flood(d.seeds, h);
+        const o = { x0: x0, y0: y0, w: w, h: h, move: d.move, castle: !!d.castle, ph: Math.random() * 10, glints: [] };
+        let figSh = null;
+        if (d.move) {
+          const base = Math.round(d.base * k) - y0;
+          figSh = flood([d.fig], base);
+          const figCore = figSh.slice(); // 윤기는 원래 몸 모양에만(둘레 눈까지 빛나지 않게)
+          // 몸 둘레 3px까지 함께 떼어 낸다(가장자리 흐린 픽셀이 제자리에 남아 겹쳐 보이지 않도록)
+          for (let pass = 0; pass < 3; pass++) {
+            const add = [];
+            for (let y = 1; y < base - 1; y++) for (let x = 1; x < w - 1; x++) {
+              const i = y * w + x;
+              if (!figSh[i] && (figSh[i - 1] || figSh[i + 1] || figSh[i - w] || figSh[i + w])) add.push(i);
+            }
+            add.forEach(i => { figSh[i] = 1; });
+          }
+          let sumX = 0, n = 0;
+          for (let i = 0; i < w * h; i++) if (figSh[i]) { sumX += i % w; n++; }
+          if (n > 50) {
+            const fm = maskCanvas(figSh, w, h);
+            o.fig = cutout(img, x0, y0, w, h, fm);
+            // 원래 자리 메우기: 몸을 지운 지도 조각을 사방으로 조금씩 밀어 구멍 가장자리를 둘레 색으로 채운다
+            const bg = cutout(img, x0, y0, w, h, fm, 'destination-out');
+            const cov = canvas(w, h), cc = cov.getContext('2d');
+            cc.drawImage(bg, 0, 0);
+            cc.globalCompositeOperation = 'destination-over';
+            [4, 8, 12, 16].forEach(r => [[1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]].forEach(v => cc.drawImage(bg, v[0] * r, v[1] * r)));
+            cc.globalCompositeOperation = 'destination-in';
+            cc.drawImage(fm, 0, 0);
+            o.cover = cov;
+            o.ax = x0 + sumX / n; o.ay = y0 + base;
+            o.figColor = cutout(img, x0, y0, w, h, maskCanvas(figCore, w, h));
+            const rest = new Uint8Array(w * h);
+            for (let i = 0; i < w * h; i++) rest[i] = shape[i] && !figSh[i] ? 1 : 0;
+            o.restColor = cutout(img, x0, y0, w, h, maskCanvas(rest, w, h));
+          } else figSh = null;
+        }
+        if (!o.fig) o.restColor = cutout(img, x0, y0, w, h, maskCanvas(shape, w, h));
+        // 반짝일 자리: 얼음 위 아무 곳(서로 떨어지게)
+        const cand = [];
+        for (let i = 0; i < w * h; i += 7) if (shape[i]) cand.push(i);
+        cand.sort(() => Math.random() - 0.5);
+        const gap = 26 * k;
+        for (const i of cand) {
+          if (o.glints.length >= d.glints) break;
+          const x = i % w, y = (i / w) | 0;
+          if (o.glints.some(g => Math.abs(g.x - x) < gap && Math.abs(g.y - y) < gap)) continue;
+          o.glints.push({ x: x, y: y, fig: !!(figSh && figSh[i]), ph: Math.random() * 20, sp: 0.5 + Math.random() * 0.9, s: (o.castle ? 7 : 5) + Math.random() * 7 });
+        }
+        maxW = Math.max(maxW, w); maxH = Math.max(maxH, h);
+        objs.push(o);
+      }
+      tmp = canvas(maxW, maxH); tctx = tmp.getContext('2d');
+      if (!star) {
+        star = canvas(32, 32);
+        const s = star.getContext('2d');
+        const g = s.createRadialGradient(16, 16, 0, 16, 16, 16);
+        g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(0.25, 'rgba(210,240,255,0.55)'); g.addColorStop(1, 'rgba(180,225,255,0)');
+        s.fillStyle = g; s.fillRect(0, 0, 32, 32);
+        s.strokeStyle = 'rgba(255,255,255,0.9)'; s.lineWidth = 1.2;
+        s.beginPath(); s.moveTo(16, 0); s.lineTo(16, 32); s.moveTo(0, 16); s.lineTo(32, 16); s.stroke();
+      }
+    }
+
+    // 조각상 움직임: 받침 윗면 가운데를 축으로 아주 조금
+    function pose(c, o, t) {
+      let rot = 0, sx = 1, sy = 1;
+      const p = t + o.ph;
+      if (o.move === 'dragon') { rot = Math.sin(p * 0.9) * 0.012; sy = 1 + 0.012 * (0.5 + 0.5 * Math.sin(p * 1.9)); sx = 1 + 0.004 * Math.sin(p * 1.9); }
+      else if (o.move === 'sway') { rot = Math.sin(p * 1.2) * 0.02; sy = 1 + 0.006 * Math.sin(p * 2.4); }
+      else if (o.move === 'breathe') { const b = 0.5 + 0.5 * Math.sin(p * 1.6); sy = 1 + 0.02 * b; sx = 1 + 0.008 * b; rot = Math.sin(p * 0.6) * 0.006; }
+      c.translate(o.ax, o.ay); c.rotate(rot); c.scale(sx, sy); c.translate(-o.ax, -o.ay);
+    }
+
+    // 빛 띠가 대각선으로 훑고 지나간다: 얼음 그림 자체를 더해 밝은 곳일수록 더 반짝인다
+    function sheen(col, o, t, peak) {
+      const w = o.w, h = o.h;
+      const ux = 0.88, uy = 0.47, span = w * ux + h * uy, bw = o.castle ? 120 : 70;
+      const cycle = span + bw * 2 + span * (o.castle ? 0.4 : 0.9);
+      tctx.globalCompositeOperation = 'source-over';
+      tctx.clearRect(0, 0, w, h);
+      tctx.drawImage(col, 0, 0);
+      tctx.globalCompositeOperation = 'destination-in';
+      const p = ((t * (o.castle ? 280 : 150) + o.ph * 97) % cycle) - bw;
+      const g = tctx.createLinearGradient(ux * (p - bw * 2.2), uy * (p - bw * 2.2), ux * (p + bw), uy * (p + bw));
+      g.addColorStop(0, 'rgba(0,0,0,0)');
+      g.addColorStop(0.34, 'rgba(0,0,0,' + (peak * 0.55) + ')');   // 뒤따르는 가는 빛줄기
+      g.addColorStop(0.40, 'rgba(0,0,0,0.05)');
+      g.addColorStop(0.72, 'rgba(0,0,0,' + peak + ')');             // 굵은 빛 띠
+      g.addColorStop(1, 'rgba(0,0,0,0)');
+      tctx.fillStyle = g; tctx.fillRect(0, 0, w, h);
+      tctx.globalCompositeOperation = 'source-over';
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.drawImage(tmp, 0, 0, w, h, o.x0, o.y0, w, h);
+      // 은은하게 숨 쉬는 광택
+      ctx.globalAlpha = (o.castle ? 0.14 : 0.1) * (0.6 + 0.4 * Math.sin(t * 1.3 + o.ph));
+      ctx.drawImage(col, o.x0, o.y0);
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    function glints(o, t, figPart) {
+      ctx.globalCompositeOperation = 'lighter';
+      for (const g of o.glints) {
+        if (g.fig !== figPart) continue;
+        const v = Math.pow(Math.max(0, Math.sin(t * g.sp + g.ph)), 12);
+        if (v < 0.03) continue;
+        const s = g.s * (0.6 + 0.6 * v);
+        ctx.globalAlpha = v;
+        ctx.drawImage(star, o.x0 + g.x - s, o.y0 + g.y - s, s * 2, s * 2);
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    function draw(camX, camY, vW, vH) {
+      if (!isWinterFloor() || !state.currentMapImg || !state.foregroundMask) return;
+      if (built !== state.currentMapImg) { build(); if (built !== state.currentMapImg) return; }
+      const t = performance.now() / 1000;
+      for (const o of objs) {
+        if (o.x0 > camX + vW || o.x0 + o.w < camX || o.y0 > camY + vH || o.y0 + o.h < camY) continue;
+        ctx.save();
+        sheen(o.restColor, o, t, o.castle ? 0.6 : 0.55);
+        glints(o, t, false);
+        if (o.fig) {
+          ctx.drawImage(o.cover, o.x0, o.y0);
+          pose(ctx, o, t);
+          ctx.drawImage(o.fig, o.x0, o.y0);
+          sheen(o.figColor, o, t, 0.55);
+          glints(o, t, true);
+        }
+        ctx.restore();
+      }
+    }
+    return { draw: draw, _objs: () => objs.map(o => ({ x0: o.x0, y0: o.y0, w: o.w, h: o.h, fig: !!o.fig, glints: o.glints.length })) };
+  })();
+
   const OCC = (function () {
     const BW = 300, BH = 300;            // 캐릭터 주변에 따로 그리는 영역(이름표·체력바·광채 포함)
     let off = null, hole = null, image = null, pixels = null;
@@ -5681,6 +5905,7 @@
     if (state.foregroundCanvas) {
       ctx.drawImage(state.foregroundCanvas, 0, 0);
     }
+    try { ICEFX.draw(camX, camY, vW, vH); } catch (e) { } // [겨울왕국] 얼음 조각상 움직임·윤기
     GUIDE.draw(); // [길잡이] 남은 길·도착 표시
     PORTAL.draw(); // [겨울왕국] 출입구 표지
 
