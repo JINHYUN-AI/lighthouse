@@ -3161,6 +3161,7 @@
     if (TOUR.interact()) return; // [조각상 스탬프 투어]
     if (SLED.interact()) return; // [튜브 눈썰매]
     if (FISH.interact()) return; // [얼음낚시] 얼음 구멍 근처면 낚시 시작·챔질
+    if (SMAN.interact()) return; // [눈사람] 굴리기 단계·멋져요·만들기 시작
     // [신규] AI봇 또는 AI봇2 근접 시 F키 → AI 챗봇 모달 실행
     if (isMainFloor() && ((state.aiBot && state.aiBot.active && state.aiBot.isPaused) ||
       (state.aiBot2 && state.aiBot2.active && state.aiBot2.isPaused))) {
@@ -3826,6 +3827,7 @@
     CURL.update(dt); // [컬링]
     SLED.update(dt); // [튜브 눈썰매]
     TOUR.update(dt); // [조각상 스탬프 투어]
+    SMAN.update(dt); // [눈사람]
     PORTAL.update(dt); // [겨울왕국] 출입구
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
@@ -4163,6 +4165,13 @@
           if (path.length) { v.mode = 'tocheer'; v.cheerAt = s.i; v.path = path; v.hops = 0; return; }
         }
       }
+      // [눈사람 구경] 가끔 근처 눈사람 옆으로 가서 구경한다
+      if (curKey === WKEY && Math.random() < 0.05) {
+        try {
+          const s = SMAN.spotNear(v.x, v.y);
+          if (s) { const path = findPath(v, nearestCell(s.x, s.y)); if (path.length) { v.mode = 'tosnow'; v.snowAt = s; v.path = path; v.hops = 0; return; } }
+        } catch (e) { }
+      }
       // 가끔 다른 사람과 구역을 맞바꿔 멀리 이동(구역별 인원은 유지)
       // [겨울왕국] 가끔 출입구로 걸어가 다른 곳(마을 ↔ 겨울왕국)으로 넘어간다
       if (hasWinter() && !v.zone.room && !v.zone.inside && Math.random() < (crowded(curKey) ? 0.1 : 0.02)) {
@@ -4195,7 +4204,7 @@
       if (!spots.length) return;
       const spot = pick(spots);
       const c = center(nearestCell(spot[0], spot[1]));
-      const free = here().filter(v => !v.group && !v.zone.room && v.mode !== 'travel' && v.mode !== 'tofish' && v.mode !== 'fishing' && !/sled|cheer/.test(v.mode) && Math.hypot(v.x - c.x, v.y - c.y) < 900);
+      const free = here().filter(v => !v.group && !v.zone.room && v.mode !== 'travel' && v.mode !== 'tofish' && v.mode !== 'fishing' && !/sled|cheer|snow/.test(v.mode) && Math.hypot(v.x - c.x, v.y - c.y) < 900);
       if (free.length < 2) return;
       free.sort((a, b) => Math.hypot(a.x - c.x, a.y - c.y) - Math.hypot(b.x - c.x, b.y - c.y));
       const members = free.slice(0, Math.min(free.length, Math.floor(rand(2, 5))));
@@ -4292,6 +4301,8 @@
           v.mode = 'rest'; v.wait = rand(1.5, 3); v.bubble = pick(['😆', '🙌', '😄', '🤩']); v.bubbleTime = 2;
           return;
         }
+        if (v.mode === 'tosnow') { v.mode = 'snowlook'; v.wait = rand(4, 8); v.bubble = pick(['😊', '⛄', '👍', '😄', '🥰']); v.bubbleTime = 2.2; } // [눈사람 구경]
+        if (v.mode === 'snowlook') { if (v.snowAt) face(v, v.snowAt.mx, v.snowAt.my); v.wait -= dt; if (v.wait <= 0) { v.snowAt = null; decide(v); } return; }
         if (v.mode === 'tocheer') { v.mode = 'cheer'; v.wait = rand(25, 50); v.cheerNext = rand(0.5, 2); } // [컬링 응원] 구경 자리 도착
         if (v.mode === 'cheer') {
           const c = CURL._toScreen(560, 0), hot = curlHot(); face(v, c.x, c.y);
@@ -5515,6 +5526,7 @@
       try { CURL.mount(btn); } catch (err) { console.warn('[컬링] 준비 실패:', err); }
       try { SLED.mount(btn); } catch (err) { console.warn('[튜브 눈썰매] 준비 실패:', err); }
       try { TOUR.mount(btn); } catch (err) { console.warn('[스탬프 투어] 준비 실패:', err); }
+      try { SMAN.mount(btn); } catch (err) { console.warn('[눈사람] 준비 실패:', err); }
       wrap.appendChild(bar);
 
       // 지도 빈 곳을 누르면 그곳으로 걸어간다(버튼·창 위 클릭은 제외)
@@ -8179,6 +8191,375 @@
     };
   })();
 
+  /* =====================================================================
+     [나만의 눈사람] 겨울왕국 눈밭에서 ⛄ 버튼(또는 아무것도 없는 곳에서 F키)
+     - 방향키로 눈덩이를 굴리면 커진다(몸통 → 머리) → 꾸미기(모자·목도리·코·표정·팔) → 그 자리에 세움
+     - 하루 1인 1개(다시 만들면 바뀜), 그날 밤 12시까지. RTDB snowmen/{KST날짜}/{익명 uid} (자기 것만 쓰기)
+     - 남의 눈사람 앞 F키 → 👍 멋져요(snowLikes/{날짜}/{주인}/{내 uid}), 3개 이상이면 머리 위 ⭐
+     - 썰매장·스케이트장·연못·조각상 광장·출입구 주변·벽에는 세울 수 없다. 글 입력 없음(고르기만)
+     ===================================================================== */
+  const SMAN = (() => {
+    const BODY = [10, 20, 34], HEAD = [8, 13, 24], GROW = 0.018; // [시작, 최소, 최대] 반지름
+    const OPT = {
+      hat: [['beanie', '털모자'], ['santa', '산타모자'], ['fedora', '중절모'], ['none', '없음']],
+      scarf: [['red', '빨강'], ['blue', '파랑'], ['green', '초록'], ['yellow', '노랑'], ['pink', '분홍']],
+      nose: [['carrot', '당근'], ['button', '단추']],
+      face: [['smile', '웃음'], ['wink', '윙크'], ['wow', '놀람']],
+      arms: [['stick', '나뭇가지'], ['mitten', '장갑']]
+    };
+    const LABEL = { hat: '모자', scarf: '목도리', nose: '코', face: '표정', arms: '팔' };
+    const COL = { red: '#ef4444', blue: '#3b82f6', green: '#22c55e', yellow: '#facc15', pink: '#f472b6' };
+    let men = {}, likes = {}, day = '', refs = [], tried = false, skew = 0, dayT = 0;
+    let me = null, ui = null, btnEl = null, trail = [], lastF = null;
+
+    const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
+    const toast = m => { try { GUIDE.toast(m); } catch (e) { } };
+    const myUid = () => { try { const u = firebase.auth().currentUser; return u ? u.uid : ''; } catch (e) { return ''; } };
+    const myId = () => myUid() || 'local';
+    const kstDay = () => { const d = new Date(Date.now() + skew + 9 * 3600000); return d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0'); };
+    const clip = (s, n) => s.length > n ? s.slice(0, n) + '…' : s;
+    function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
+    const pickOk = (key, v) => OPT[key].some(o => o[0] === v) ? v : OPT[key][0][0];
+    function clean(r) { // DB에서 온 값을 안전하게
+      r = r || {};
+      return { name: String(r.name || '손님').slice(0, 40), x: Number(r.x) || 0, y: Number(r.y) || 0,
+        b: Math.max(BODY[1], Math.min(BODY[2], Number(r.b) || BODY[1])), h: Math.max(HEAD[1], Math.min(HEAD[2], Number(r.h) || HEAD[1])),
+        hat: pickOk('hat', r.hat), scarf: pickOk('scarf', r.scarf), nose: pickOk('nose', r.nose), face: pickOk('face', r.face), arms: pickOk('arms', r.arms), at: Number(r.at) || 0 };
+    }
+    const likeCount = id => Object.keys(likes[id] || {}).length;
+
+    // ---------- DB ----------
+    function listen() {
+      tried = true;
+      try {
+        if (typeof db === 'undefined' || !db || !firebase.auth || !firebase.auth().currentUser) { tried = false; return; }
+        db.ref('.info/serverTimeOffset').on('value', s => { skew = Number(s.val()) || 0; });
+      } catch (e) { }
+    }
+    function watch() {
+      const d = kstDay();
+      if (d === day) return;
+      refs.forEach(r => { try { r.off(); } catch (e) { } }); refs = [];
+      day = d; men = {}; likes = {};
+      if (!tried || typeof db === 'undefined' || !db) return;
+      try {
+        const a = db.ref('snowmen/' + d), b = db.ref('snowLikes/' + d);
+        a.on('value', s => { const v = s.val() || {}; men = {}; Object.keys(v).forEach(id => { men[id] = clean(v[id]); }); }, () => { });
+        b.on('value', s => { likes = s.val() || {}; }, () => { });
+        refs = [a, b];
+      } catch (e) { }
+    }
+    function save(o) {
+      const id = myId(), row = { name: String(state.avatar.name || '손님').slice(0, 40), x: Math.round(o.x / k()), y: Math.round(o.y / k()), b: Math.round(o.b), h: Math.round(o.h), hat: o.hat, scarf: o.scarf, nose: o.nose, face: o.face, arms: o.arms };
+      men[id] = clean(Object.assign({}, row, { at: Date.now() })); // 내 화면에는 바로 보이게
+      if (!myUid() || typeof db === 'undefined' || !db) return;
+      try { db.ref('snowmen/' + kstDay() + '/' + myUid()).set(Object.assign({}, row, { at: firebase.database.ServerValue.TIMESTAMP })).catch(() => toast('⛄ 눈사람을 저장하지 못했어요. 잠시 뒤 다시 만들어 주세요.')); } catch (e) { }
+    }
+    function like(id) {
+      const m = men[id]; if (!m) return;
+      if (id === myId()) { toast('⛄ 내 눈사람이에요 · 👍 ' + likeCount(id) + ' · ⛄ 버튼으로 새로 만들 수 있어요'); return; }
+      const u = myUid();
+      if (!u) { toast('👍 지금은 연결이 없어 멋져요를 줄 수 없어요.'); return; }
+      if (likes[id] && likes[id][u]) { toast('👍 이미 ' + clip(m.name, 8) + '님 눈사람에 멋져요를 눌렀어요.'); return; }
+      likes[id] = Object.assign({}, likes[id] || {}, { [u]: true });
+      try { db.ref('snowLikes/' + kstDay() + '/' + id + '/' + u).set(true).catch(() => { }); } catch (e) { }
+      toast('👍 ' + clip(m.name, 8) + '님 눈사람에 멋져요!');
+      fxLike = { id: id, t0: performance.now() };
+    }
+    let fxLike = null;
+
+    // ---------- 자리 ----------
+    function foot() { return { x: state.avatar.x + 32, y: state.avatar.y + 90 }; }
+    function whyNot(x, y) { // 세울 수 없는 이유(없으면 '')
+      if (!isWinterFloor()) return '겨울왕국에서만 만들 수 있어요';
+      const kk = k();
+      try { if (isColliding(x - 32, y - 90)) return '벽·물건 자리에는 세울 수 없어요'; } catch (e) { }
+      try { const p = SLED._fromXY(x, y); if (p.a > -90 && p.a < 960 && p.c > -340 && p.c < 270) return '썰매장에는 세울 수 없어요'; } catch (e) { }
+      try { const q = CURL._fromScreen(x, y); if (q.s > -90 && q.s < 1110 && Math.abs(q.q) < 350) return '스케이트장 근처에는 세울 수 없어요'; } catch (e) { }
+      try { if (FISH.inPond(x, y) || FISH.inPond(x, y + 60 * kk) || FISH.inPond(x, y - 60 * kk)) return '연못에는 세울 수 없어요'; } catch (e) { }
+      try { if (TOUR._st.some(s => Math.hypot(x - s.c[0] * kk, y - s.c[1] * kk) < 290 * kk)) return '조각상 광장에는 세울 수 없어요'; } catch (e) { }
+      const X = x / kk, Y = y / kk;
+      if (X > 1680 && X < 2320 && Y < 1000) return '출입구 길에는 세울 수 없어요';
+      if (X > 1450 && X < 2550 && Y >= 900 && Y < 1950) return '얼음성 주변에는 세울 수 없어요';
+      const near = Object.keys(men).find(id => id !== myId() && Math.hypot(men[id].x * kk - x, men[id].y * kk - y) < 70 * kk);
+      if (near) return '다른 눈사람과 너무 가까워요';
+      return '';
+    }
+    function nearMan() {
+      if (!isWinterFloor() || !state.avatar) return null;
+      const f = foot(), kk = k();
+      let best = null, bd = 90 * kk;
+      Object.keys(men).forEach(id => { const m = men[id], d = Math.hypot(m.x * kk - f.x, m.y * kk - f.y); if (d < bd) { bd = d; best = id; } });
+      return best;
+    }
+
+    // ---------- 굴리기 ----------
+    function start() {
+      if (!isWinterFloor()) { toast('⛄ 겨울왕국 눈밭에서 만들 수 있어요.'); return; }
+      me = { stage: 'body', r: BODY[0], body: null, dir: 'down' };
+      lastF = foot(); trail = [];
+      buildUi(); ui.box.style.display = 'flex'; setUi();
+      toast('⛄ 방향키로 눈밭을 굴려 눈덩이를 키워 보세요!');
+    }
+    function cancel() { me = null; if (ui) ui.box.style.display = 'none'; closeDeco(); }
+    function ballAt() { // 눈덩이 땅 위치(캐릭터 앞)
+      const f = foot(), r = me.r, d = me.dir;
+      const v = d === 'left' ? [-1, 0] : d === 'right' ? [1, 0] : d === 'up' ? [0, -0.55] : [0, 0.55];
+      return { x: f.x + v[0] * (r + 24), y: f.y + v[1] * (r + 24) + (d === 'up' ? -4 : 6) };
+    }
+    function next() {
+      if (!me || deco) return;
+      const lim = me.stage === 'body' ? BODY : HEAD;
+      if (me.r < lim[1]) { toast('⛄ 조금 더 굴려서 키워 주세요.'); return; }
+      if (me.stage === 'body') {
+        const b = ballAt(), why = whyNot(b.x, b.y);
+        if (why) { toast('⛄ ' + why + '. 다른 곳으로 굴려 주세요.'); return; }
+        me.body = { x: b.x, y: b.y, r: me.r }; me.stage = 'head'; me.r = HEAD[0];
+        toast('⛄ 몸통 완성! 이번엔 머리를 굴려 주세요.');
+        setUi(); return;
+      }
+      openDeco();
+    }
+    function buildUi() {
+      if (ui) return ui;
+      const wrap = document.getElementById('world-container') || document.body;
+      const box = el('div', 'position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:70;display:none;flex-direction:column;gap:8px;padding:12px 14px;min-width:280px;' +
+        'background:rgba(15,23,42,.8);border:1px solid rgba(186,230,253,.35);border-radius:18px;color:#fff;font:600 14px/1.4 sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.35);');
+      const msg = el('div', 'text-align:center;font-size:15px;', '');
+      const bar = el('div', 'height:10px;border-radius:6px;background:rgba(255,255,255,.18);overflow:hidden;position:relative;');
+      const fill = el('div', 'height:100%;width:0;background:linear-gradient(90deg,#bae6fd,#ffffff);border-radius:6px;');
+      const mark = el('div', 'position:absolute;top:-2px;bottom:-2px;width:2px;background:#fde047;');
+      bar.appendChild(fill); bar.appendChild(mark);
+      const row = el('div', 'display:flex;gap:6px;');
+      const bs = 'border:0;border-radius:12px;padding:10px 12px;font:800 14px sans-serif;cursor:pointer;';
+      const ok = el('button', bs + 'flex:1;background:#7dd3fc;color:#0f172a;', '');
+      const no = el('button', bs + 'background:rgba(248,113,113,.4);color:#fff;', '✕ 그만');
+      row.appendChild(ok); row.appendChild(no);
+      box.appendChild(msg); box.appendChild(bar); box.appendChild(row);
+      ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
+      ok.addEventListener('click', next); no.addEventListener('click', cancel);
+      wrap.appendChild(box);
+      ui = { box: box, msg: msg, fill: fill, mark: mark, ok: ok };
+      return ui;
+    }
+    function setUi() {
+      if (!ui || !me) return;
+      const lim = me.stage === 'body' ? BODY : HEAD, pct = (me.r - lim[0]) / (lim[2] - lim[0]);
+      ui.fill.style.width = Math.round(pct * 100) + '%';
+      ui.mark.style.left = Math.round((lim[1] - lim[0]) / (lim[2] - lim[0]) * 100) + '%';
+      const big = me.r >= lim[1];
+      ui.msg.textContent = (me.stage === 'body' ? '① 몸통' : '② 머리') + ' 굴리기 · 방향키로 눈밭을 돌아다녀요' + (me.r >= lim[2] ? ' (최대!)' : '');
+      ui.ok.textContent = me.stage === 'body' ? '✔ 몸통 세우기 (F)' : '✔ 머리 올리기 (F)';
+      ui.ok.style.opacity = big ? '1' : '.45';
+    }
+
+    // ---------- 꾸미기 ----------
+    let deco = null;
+    function closeDeco() { if (deco) { deco.bg.remove(); deco = null; } }
+    function openDeco() {
+      if (deco) return;
+      const o = { hat: 'beanie', scarf: 'red', nose: 'carrot', face: 'smile', arms: 'stick', b: me.body.r, h: me.r };
+      const wrap = document.getElementById('world-container') || document.body;
+      const bg = el('div', 'position:absolute;inset:0;z-index:76;background:rgba(2,6,23,.55);display:flex;align-items:center;justify-content:center;');
+      const box = el('div', 'width:min(94vw,420px);max-height:90vh;overflow:auto;padding:16px;border-radius:20px;background:linear-gradient(160deg,#f8fdff,#dbeafe);color:#0f172a;font:600 14px/1.4 sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.4);');
+      box.appendChild(el('div', 'font-size:19px;font-weight:900;text-align:center;', '⛄ 눈사람 꾸미기'));
+      const cv = el('canvas', 'display:block;margin:6px auto;width:180px;height:200px;background:radial-gradient(circle at 50% 80%,#ffffff,#e0f2fe);border-radius:14px;');
+      cv.width = 360; cv.height = 400;
+      box.appendChild(cv);
+      const paint = () => { const g = cv.getContext('2d'); g.clearRect(0, 0, 360, 400); const sc = 150 / (o.b * 2 + o.h * 2 + 20); drawMan(g, 180, 360, o, sc * 2, 1); };
+      Object.keys(OPT).forEach(key => {
+        const row = el('div', 'display:flex;align-items:center;gap:6px;margin:6px 0;flex-wrap:wrap;');
+        row.appendChild(el('span', 'width:52px;flex:none;font-size:13px;font-weight:800;color:#334155;', LABEL[key]));
+        const btns = [];
+        OPT[key].forEach(([val, txt]) => {
+          const b = el('button', 'border:0;border-radius:10px;padding:6px 10px;font:700 13px sans-serif;cursor:pointer;', txt);
+          if (key === 'scarf') { b.style.borderLeft = '10px solid ' + COL[val]; }
+          const look = () => btns.forEach(x => { const on = x.v === o[key]; x.b.style.background = on ? '#0ea5e9' : '#fff'; x.b.style.color = on ? '#fff' : '#334155'; });
+          b.addEventListener('click', () => { o[key] = val; look(); paint(); });
+          btns.push({ b: b, v: val }); row.appendChild(b);
+          setTimeout(look, 0);
+        });
+        box.appendChild(row);
+      });
+      const row = el('div', 'display:flex;gap:8px;margin-top:12px;');
+      const ok = el('button', 'flex:1;border:0;border-radius:12px;padding:11px;font:900 15px sans-serif;background:#0ea5e9;color:#fff;cursor:pointer;', '⛄ 완성! 세우기');
+      const back = el('button', 'border:0;border-radius:12px;padding:11px 14px;font:800 14px sans-serif;background:#e2e8f0;color:#334155;cursor:pointer;', '취소');
+      row.appendChild(ok); row.appendChild(back); box.appendChild(row);
+      bg.appendChild(box);
+      ['pointerdown', 'touchstart', 'click', 'keydown'].forEach(ev => bg.addEventListener(ev, e => e.stopPropagation()));
+      ok.addEventListener('click', () => {
+        const b = me.body;
+        save(Object.assign({}, o, { x: b.x, y: b.y }));
+        closeDeco(); me = null; if (ui) ui.box.style.display = 'none';
+        toast('⛄ 눈사람 완성! 오늘 밤 12시까지 모두에게 보여요.');
+        try { FISH.fireworks(1.4); } catch (e) { }
+      });
+      back.addEventListener('click', () => closeDeco());
+      wrap.appendChild(bg);
+      deco = { bg: bg };
+      paint();
+    }
+
+    // ---------- 그리기 ----------
+    function ball(g, x, y, r) {
+      const gr = g.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.1, x, y, r);
+      gr.addColorStop(0, '#ffffff'); gr.addColorStop(0.7, '#f1f5f9'); gr.addColorStop(1, '#cbd5e1');
+      g.fillStyle = gr; g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); g.fill();
+      g.strokeStyle = 'rgba(148,163,184,.55)'; g.lineWidth = 1; g.stroke();
+    }
+    // (x,y)=땅에 닿는 곳, o=모양, sc=배율
+    function drawMan(g, x, y, o, sc, alpha) {
+      const rb = o.b * sc, rh = o.h * sc, by = y - rb * 0.92, hy = by - rb * 0.82 - rh * 0.8, col = COL[o.scarf] || COL.red;
+      g.save(); g.globalAlpha = alpha === undefined ? 1 : alpha;
+      g.fillStyle = 'rgba(30,41,59,.18)'; g.beginPath(); g.ellipse(x, y, rb * 1.05, rb * 0.36, 0, 0, Math.PI * 2); g.fill();
+      [-1, 1].forEach(s => { // 팔
+        const x0 = x + s * rb * 0.75, y0 = by - rb * 0.3, x1 = x + s * rb * 1.75, y1 = by - rb * 0.95;
+        g.strokeStyle = '#6b4423'; g.lineWidth = Math.max(1.5, 2.6 * sc); g.lineCap = 'round';
+        g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+        if (o.arms === 'mitten') { g.fillStyle = col; g.beginPath(); g.ellipse(x1, y1, 4.5 * sc, 5.5 * sc, s * 0.5, 0, Math.PI * 2); g.fill(); }
+        else { g.beginPath(); g.moveTo(x0 + (x1 - x0) * 0.7, y0 + (y1 - y0) * 0.7); g.lineTo(x1 + s * 2 * sc, y0 + (y1 - y0) * 0.7 - 7 * sc); g.stroke(); }
+      });
+      ball(g, x, by, rb);
+      g.fillStyle = '#1f2937';
+      [-0.45, -0.05, 0.35].forEach(t => { g.beginPath(); g.arc(x, by + rb * t, Math.max(1.2, 2.2 * sc), 0, Math.PI * 2); g.fill(); });
+      ball(g, x, hy, rh);
+      // 목도리
+      g.strokeStyle = col; g.lineWidth = Math.max(2, 5 * sc); g.lineCap = 'round';
+      g.beginPath(); g.ellipse(x, hy + rh * 0.82, rh * 0.95, rh * 0.28, 0, 0.1, Math.PI - 0.1); g.stroke();
+      g.fillStyle = col; g.beginPath(); g.moveTo(x + rh * 0.35, hy + rh * 0.95); g.lineTo(x + rh * 0.75, hy + rh * 1.0); g.lineTo(x + rh * 0.7, hy + rh * 1.85); g.lineTo(x + rh * 0.42, hy + rh * 1.8); g.closePath(); g.fill();
+      // 얼굴
+      g.fillStyle = '#111827';
+      const ey = hy - rh * 0.15, er = Math.max(1.2, 2.1 * sc);
+      g.beginPath(); g.arc(x - rh * 0.33, ey, er, 0, Math.PI * 2); g.fill();
+      if (o.face === 'wink') { g.strokeStyle = '#111827'; g.lineWidth = Math.max(1, 1.6 * sc); g.beginPath(); g.arc(x + rh * 0.33, ey + er * 0.6, er * 1.4, Math.PI * 1.15, Math.PI * 1.85); g.stroke(); }
+      else { g.beginPath(); g.arc(x + rh * 0.33, ey, er, 0, Math.PI * 2); g.fill(); }
+      if (o.face === 'wow') { g.beginPath(); g.ellipse(x, hy + rh * 0.48, rh * 0.13, rh * 0.17, 0, 0, Math.PI * 2); g.fill(); }
+      else for (let i = 0; i < 5; i++) { const a = Math.PI * (0.2 + i * 0.15); g.beginPath(); g.arc(x + Math.cos(a) * rh * 0.45, hy + rh * 0.05 + Math.sin(a) * rh * 0.45, Math.max(0.9, 1.4 * sc), 0, Math.PI * 2); g.fill(); }
+      // 코
+      if (o.nose === 'carrot') { g.fillStyle = '#f97316'; g.beginPath(); g.moveTo(x, hy - rh * 0.02); g.lineTo(x + rh * 0.78, hy + rh * 0.17); g.lineTo(x, hy + rh * 0.2); g.closePath(); g.fill(); }
+      else { g.fillStyle = '#7c2d12'; g.beginPath(); g.arc(x, hy + rh * 0.1, Math.max(1.6, 2.8 * sc), 0, Math.PI * 2); g.fill(); }
+      // 모자
+      let top = hy - rh;
+      if (o.hat === 'beanie') {
+        g.fillStyle = col; g.beginPath(); g.arc(x, hy - rh * 0.42, rh * 0.86, Math.PI, 0); g.closePath(); g.fill();
+        g.fillStyle = 'rgba(255,255,255,.85)'; g.fillRect(x - rh * 0.9, hy - rh * 0.5, rh * 1.8, rh * 0.22);
+        g.fillStyle = '#fff'; g.beginPath(); g.arc(x, hy - rh * 1.3, rh * 0.22, 0, Math.PI * 2); g.fill();
+        top = hy - rh * 1.55;
+      } else if (o.hat === 'santa') {
+        g.fillStyle = '#dc2626'; g.beginPath(); g.moveTo(x - rh * 0.85, hy - rh * 0.5); g.quadraticCurveTo(x, hy - rh * 2.3, x + rh * 1.0, hy - rh * 1.55); g.lineTo(x + rh * 0.85, hy - rh * 0.5); g.closePath(); g.fill();
+        g.fillStyle = '#fff'; g.beginPath(); g.ellipse(x, hy - rh * 0.5, rh * 0.95, rh * 0.2, 0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); g.arc(x + rh * 1.0, hy - rh * 1.55, rh * 0.2, 0, Math.PI * 2); g.fill();
+        top = hy - rh * 1.95;
+      } else if (o.hat === 'fedora') {
+        g.fillStyle = '#1f2937'; g.beginPath(); g.ellipse(x, hy - rh * 0.62, rh * 1.25, rh * 0.28, 0, 0, Math.PI * 2); g.fill();
+        g.beginPath(); if (g.roundRect) g.roundRect(x - rh * 0.68, hy - rh * 1.42, rh * 1.36, rh * 0.85, rh * 0.25); else g.rect(x - rh * 0.68, hy - rh * 1.42, rh * 1.36, rh * 0.85); g.fill();
+        g.fillStyle = col; g.fillRect(x - rh * 0.68, hy - rh * 0.88, rh * 1.36, rh * 0.18);
+        top = hy - rh * 1.5;
+      }
+      g.restore();
+      return top;
+    }
+    function drawLabel(x, y, m, id) {
+      const n = likeCount(id), txt = clip(m.name, 8) + '님의 눈사람' + (n ? ' · 👍' + n : '');
+      ctx.save(); ctx.font = '700 11px "Noto Sans KR",sans-serif'; ctx.textAlign = 'center';
+      const w = ctx.measureText(txt).width + 12;
+      ctx.fillStyle = id === myId() ? 'rgba(14,116,144,.78)' : 'rgba(15,23,42,.6)';
+      ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x - w / 2, y - 14, w, 18, 9); else ctx.rect(x - w / 2, y - 14, w, 18); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.fillText(txt, x, y - 1);
+      if (n >= 3) { ctx.font = '18px sans-serif'; ctx.fillText('⭐', x, y - 20 + Math.sin(performance.now() / 300) * 2); }
+      ctx.restore();
+    }
+    function drawUnder() {
+      if (!isWinterFloor() || !state.currentMapImg) return;
+      const kk = k(), now = performance.now();
+      trail = trail.filter(t => now - t.t < 8000);
+      trail.forEach(t => { ctx.fillStyle = 'rgba(148,163,184,' + (0.22 * (1 - (now - t.t) / 8000)) + ')'; ctx.beginPath(); ctx.ellipse(t.x, t.y, t.r * 0.8, t.r * 0.3, 0, 0, Math.PI * 2); ctx.fill(); });
+      Object.keys(men).sort((a, b) => men[a].y - men[b].y).forEach(id => {
+        const m = men[id], x = m.x * kk, y = m.y * kk;
+        if (me && id === myId()) return; // 새로 만드는 중이면 예전 것은 숨김
+        let sc = 1;
+        if (fxLike && fxLike.id === id) { const t = (now - fxLike.t0) / 600; if (t < 1) sc = 1 + Math.sin(t * Math.PI) * 0.12; else fxLike = null; }
+        const top = drawMan(ctx, x, y, m, sc, 1);
+        drawLabel(x, top - 6, m, id);
+      });
+      if (me && me.body) { // 세워 둔 몸통
+        const b = me.body;
+        ctx.fillStyle = 'rgba(30,41,59,.18)'; ctx.beginPath(); ctx.ellipse(b.x, b.y, b.r * 1.05, b.r * 0.36, 0, 0, Math.PI * 2); ctx.fill();
+        ball(ctx, b.x, b.y - b.r * 0.92, b.r);
+      }
+      if (me) { const b = ballAt(); if (b.y <= foot().y) drawBall(b); }
+    }
+    function drawBall(b) { // 굴리는 눈덩이(무늬가 돈다)
+      const r = me.r, cy = b.y - r * 0.92;
+      ctx.fillStyle = 'rgba(30,41,59,.16)'; ctx.beginPath(); ctx.ellipse(b.x, b.y, r * 1.0, r * 0.34, 0, 0, Math.PI * 2); ctx.fill();
+      ball(ctx, b.x, cy, r);
+      ctx.fillStyle = 'rgba(148,163,184,.5)';
+      for (let i = 0; i < 4; i++) { const a = me.spin + i * Math.PI / 2; ctx.beginPath(); ctx.arc(b.x + Math.cos(a) * r * 0.55, cy + Math.sin(a) * r * 0.55, Math.max(1, r * 0.08), 0, Math.PI * 2); ctx.fill(); }
+    }
+    function draw() {
+      if (!isWinterFloor() || !state.currentMapImg) return;
+      if (me) { const b = ballAt(); if (b.y > foot().y) drawBall(b); }
+      if (!me && !deco) {
+        const id = nearMan();
+        if (id) {
+          const f = foot(), mine = id === myId(), txt = mine ? '⛄ 내 눈사람 · 👍 ' + likeCount(id) : '👍 F키(F버튼): 멋져요';
+          ctx.save(); ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
+          const w = ctx.measureText(txt).width + 18, y = f.y - 150 + Math.sin(performance.now() / 330) * 2;
+          ctx.fillStyle = 'rgba(15,23,42,.72)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(f.x - w / 2, y - 15, w, 26, 13); else ctx.rect(f.x - w / 2, y - 15, w, 26); ctx.fill();
+          ctx.fillStyle = '#e0f2fe'; ctx.fillText(txt, f.x, y + 3); ctx.restore();
+        }
+      }
+    }
+
+    function update(dt) {
+      if (!tried) listen();
+      dayT -= dt; if (dayT <= 0) { dayT = 3; watch(); }
+      if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      if (!me) return;
+      if (!isWinterFloor()) { cancel(); return; }
+      const f = foot(), d = Math.hypot(f.x - lastF.x, f.y - lastF.y);
+      if (d > 0.5 && d < 60) {
+        me.dir = state.avatar.direction || me.dir;
+        const lim = me.stage === 'body' ? BODY : HEAD;
+        me.r = Math.min(lim[2], me.r + d * GROW);
+        me.spin = (me.spin || 0) + d / Math.max(6, me.r);
+        const b = ballAt();
+        if (!trail.length || Math.hypot(trail[trail.length - 1].x - b.x, trail[trail.length - 1].y - b.y) > 10) trail.push({ x: b.x, y: b.y, r: me.r, t: performance.now() });
+        if (trail.length > 300) trail.shift();
+        setUi();
+      }
+      lastF = f;
+    }
+    function interact() {
+      if (deco) return true;
+      if (me) { next(); return true; }
+      const id = nearMan();
+      if (id) { like(id); return true; }
+      if (isWinterFloor() && !(state.activeZone && state.activeZone.url)) { start(); return true; }
+      return false;
+    }
+    function mount(addBtn) {
+      btnEl = addBtn('⛄', '나만의 눈사람 만들기 (겨울왕국 눈밭) · 남의 눈사람 앞 F키 = 👍 멋져요', () => {
+        if (me) { toast('⛄ 지금 만드는 중이에요. 그만하려면 ✕ 그만을 눌러 주세요.'); return; }
+        start();
+      });
+      btnEl.style.display = 'none';
+    }
+    // 주민 구경: 근처 눈사람 옆 자리
+    function spotNear(x, y) {
+      const kk = k(), ids = Object.keys(men).filter(id => Math.hypot(men[id].x * kk - x, men[id].y * kk - y) < 1400 * kk);
+      if (!ids.length) return null;
+      const m = men[ids[Math.floor(Math.random() * ids.length)]], s = Math.random() < 0.5 ? -1 : 1;
+      return { x: m.x * kk + s * 60 * kk, y: m.y * kk + 20 * kk, mx: m.x * kk, my: m.y * kk };
+    }
+
+    return {
+      update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, spotNear: spotNear,
+      _me: () => me && { stage: me.stage, r: me.r, body: me.body }, _men: () => men, _likes: () => likes, _why: whyNot, _next: next,
+      _deco: () => !!deco, _setMen: (m, l) => { men = m; likes = l || {}; day = kstDay(); }
+    };
+  })();
+
   function drawMyChatBubble() {
     drawSpeechBubble(state.avatar, state.avatar.message, state.avatar.msgTime);
   }
@@ -8224,6 +8605,7 @@
     try { FISH.drawUnder(); } catch (e) { } // [같이 낚시] 낚시왕 게시판·직접 뚫은 구멍
     try { CURL.drawUnder(); } catch (e) { } // [컬링] 과녁·스톤
     try { SLED.drawUnder(); } catch (e) { } // [튜브 눈썰매] 깃발·도착선·튜브
+    try { SMAN.drawUnder(); } catch (e) { } // [눈사람] 눈사람·굴리는 눈덩이
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
@@ -8248,6 +8630,7 @@
     try { CURL.draw(); } catch (e) { } // [컬링] 조준선·안내
     try { SLED.draw(); } catch (e) { } // [튜브 눈썰매] 튜브 앞쪽·안내
     try { TOUR.draw(); } catch (e) { } // [조각상 스탬프 투어] 깨어나기·플래시·안내
+    try { SMAN.draw(); } catch (e) { } // [눈사람] 앞쪽 눈덩이·안내
     SKYFX.lights(camX, camY, vW, vH); // [하늘 연출] 밤 불빛·등대 빛
 
     // 4. 이펙트 및 말풍선 렌더링 (항상 최상단 노출)
