@@ -6742,7 +6742,8 @@
     const W = [(bg[0] - ag[0]) / WID, (bg[1] - ag[1]) / WID];
     const HACK = 110, START = 165, HOG = 450, TEE = 820, BACK = 950, END = 985, HALF = 150; // 시트(긴 쪽 위치·반폭)
     const RS = 15, RINGS = [120, 80, 40, 14], FRIC = 150, FRIC_SWEEP = 100, STEP = 1 / 120, MAX_N = 8;
-    const CM = 1.5;                                    // 바닥 1칸 ≈ 1.5cm(과녁 지름 3.6m 기준)
+    const CM = 1.5;
+    const QMAX = 110;                                  // 던지는 자리 좌우 이동 범위                                    // 바닥 1칸 ≈ 1.5cm(과녁 지름 3.6m 기준)
 
     let st = {};               // 공유 판(DB 모양 그대로): day,n,end,red,blue,stones,throw,last,endAt
     let sim = null, held = null, me = null;
@@ -6816,7 +6817,8 @@
       const a = Math.max(-30, Math.min(30, Number(t.ang) || 0)) * Math.PI / 180;
       const v0 = 260 + Math.max(0, Math.min(1, Number(t.pow) || 0)) * 400;
       const list = stonesNow();
-      list.push({ s: START, q: 0, c: t.c === 'b' ? 'b' : 'r', vs: Math.cos(a) * v0, vq: Math.sin(a) * v0, me: true });
+      const q0 = Math.max(-QMAX, Math.min(QMAX, Number(t.q) || 0));
+      list.push({ s: START, q: q0, c: t.c === 'b' ? 'b' : 'r', vs: Math.cos(a) * v0, vq: Math.sin(a) * v0, me: true });
       sim = { list: list, at: t.at, mine: mine, by: t.sid, name: String(t.name || '손님').slice(0, 20), n: Number(t.n) || 0, acc: 0, age: 0 };
       held = null;
       beep([[180, 0.25, 'triangle']]);
@@ -6919,7 +6921,7 @@
       const av = state.avatar, f = toScreen(HACK - 5, 0);
       try { ICE.reset(); } catch (e) { }
       av.x = f.x - 32; av.y = f.y - 90; av.vx = 0; av.vy = 0; av.direction = 'right';
-      me = { phase: 'aim', ang: 0, pt: Math.random() * 2, pow: 0, since: performance.now(), sweep: false };
+      me = { phase: 'aim', ang: 0, q: 0, pt: Math.random() * 2, pow: 0, since: performance.now(), sweep: false };
       holding = false;
       buildUi(); ui.box.style.display = 'flex';
       setPhaseUi();
@@ -6931,7 +6933,7 @@
     function release() {
       if (!me || me.phase !== 'aim' || performance.now() - me.since < 400) return;
       if (sim || held) { toast('🥌 스톤이 멈출 때까지 잠깐만 기다려 주세요.'); return; }
-      const t = { sid: state.mySessionId || 'me', name: String(state.avatar.name || '손님').slice(0, 40), c: 'r', ang: Math.round(me.ang * 100) / 100, pow: Math.round(me.pow * 1000) / 1000, at: serverNow(), n: 0, done: false };
+      const t = { sid: state.mySessionId || 'me', name: String(state.avatar.name || '손님').slice(0, 40), c: 'r', ang: Math.round(me.ang * 100) / 100, q: r1(me.q), pow: Math.round(me.pow * 1000) / 1000, at: serverNow(), n: 0, done: false };
       const today = kstDay();
       let why = '';
       const fn = cur => {
@@ -6970,41 +6972,49 @@
       glab.appendChild(el('span', '', '약')); glab.appendChild(el('span', '', '🎯 초록 = 과녁까지')); glab.appendChild(el('span', '', '강'));
       const row = el('div', 'display:flex;gap:6px;');
       const bs = 'border:0;border-radius:12px;padding:10px 12px;font:800 15px sans-serif;cursor:pointer;touch-action:none;';
-      const left = el('button', bs + 'background:rgba(255,255,255,.16);color:#fff;', '◀');
+      const sb = bs + 'flex:1;padding:8px 6px;font-size:13px;background:rgba(255,255,255,.16);color:#fff;';
+      const left = el('button', sb, '◀ 왼쪽'), right = el('button', sb, '오른쪽 ▶');
+      const up = el('button', sb, '↗ 각도'), down = el('button', sb, '↘ 각도');
+      const mv = el('div', 'display:flex;gap:6px;');
+      mv.appendChild(left); mv.appendChild(right); mv.appendChild(up); mv.appendChild(down);
       const act = el('button', bs + 'flex:1;background:#7dd3fc;color:#0f172a;', '🥌 던지기');
-      const right = el('button', bs + 'background:rgba(255,255,255,.16);color:#fff;', '▶');
-      row.appendChild(left); row.appendChild(act); row.appendChild(right);
+      row.appendChild(act);
       const quit = el('button', 'border:0;border-radius:10px;padding:6px;font:700 13px sans-serif;background:rgba(248,113,113,.35);color:#fff;cursor:pointer;', '✕ 그만하기');
-      box.appendChild(msg); box.appendChild(gauge); box.appendChild(glab); box.appendChild(row); box.appendChild(quit);
+      box.appendChild(msg); box.appendChild(gauge); box.appendChild(glab); box.appendChild(mv); box.appendChild(row); box.appendChild(quit);
       ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
-      let turn = 0;
-      const hold = d => e => { e.preventDefault(); turn = d; };
-      [left, right].forEach((b, i) => { b.addEventListener('pointerdown', hold(i ? 1 : -1)); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => { turn = 0; })); });
+      let slide = 0, turn = 0;
+      const press = (b, f) => { b.addEventListener('pointerdown', e => { e.preventDefault(); f(true); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => b.addEventListener(ev, () => f(false))); };
+      press(left, on => { slide = on ? -1 : 0; }); press(right, on => { slide = on ? 1 : 0; });
+      press(up, on => { turn = on ? 1 : 0; }); press(down, on => { turn = on ? -1 : 0; });
       act.addEventListener('pointerdown', e => { e.preventDefault(); holding = true; if (me && me.phase === 'aim') release(); });
       ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => act.addEventListener(ev, () => { holding = false; }));
       quit.addEventListener('click', () => { if (me && me.phase === 'roll') return; stop(); });
       wrap.appendChild(box);
-      ui = { box: box, msg: msg, gauge: gauge, glab: glab, mark: mark, row: row, left: left, right: right, act: act, quit: quit, turn: () => turn };
+      ui = { box: box, msg: msg, gauge: gauge, glab: glab, mark: mark, row: row, mv: mv, act: act, quit: quit, turn: () => turn, slide: () => slide };
       return ui;
     }
     function setPhaseUi() {
       if (!ui || !me) return;
       const aim = me.phase === 'aim', roll = me.phase === 'roll';
       ui.gauge.style.display = aim ? '' : 'none'; ui.glab.style.display = aim ? 'flex' : 'none';
-      ui.left.style.display = aim ? '' : 'none'; ui.right.style.display = aim ? '' : 'none';
+      ui.mv.style.display = aim ? 'flex' : 'none';
       ui.quit.style.display = roll ? 'none' : '';
       ui.act.textContent = aim ? '🥌 던지기 (F / Space)' : roll ? '🧹 스위핑 (누르고 있기)' : '…';
       ui.act.style.background = roll ? '#fde047' : '#7dd3fc';
       const nc = turnC(st.n || 0);
-      ui.msg.textContent = aim ? color(nc) + ' 차례 · ◀▶로 방향, 초록 칸에서 던지기!' : roll ? '누르고 있으면 덜 멈춰서 더 멀리·곧게 가요' : '던지는 중…';
+      ui.msg.textContent = aim ? color(nc) + ' 차례 · ◀▶ 자리 · ▲▼ 각도 · 초록 칸에서 던지기!' : roll ? '누르고 있으면 덜 멈춰서 더 멀리·곧게 가요' : '던지는 중…';
     }
     function updateMe(dt) {
       if (!me) return;
       if (!isWinterFloor() || (typeof PORTAL !== 'undefined' && PORTAL.busy())) { stop(); return; }
       if (me.phase === 'aim') {
         const ks = state.keys || {};
-        const d = (ks.ArrowRight ? 1 : 0) - (ks.ArrowLeft ? 1 : 0) + (ui ? ui.turn() : 0);
-        me.ang = Math.max(-8, Math.min(8, me.ang + d * 6 * dt));
+        const mv = (ks.ArrowRight ? 1 : 0) - (ks.ArrowLeft ? 1 : 0) + (ui ? ui.slide() : 0); // 화면 오른쪽 = 시트의 +q 쪽(오른쪽 위)
+        const tr = (ks.ArrowUp ? 1 : 0) - (ks.ArrowDown ? 1 : 0) + (ui ? ui.turn() : 0);
+        me.q = Math.max(-QMAX, Math.min(QMAX, me.q + mv * 110 * dt));
+        me.ang = Math.max(-10, Math.min(10, me.ang + tr * 7 * dt));
+        const f = toScreen(HACK - 5, me.q), av = state.avatar; // 캐릭터도 같이 옆으로
+        av.x = f.x - 32; av.y = f.y - 90;
         me.pt += dt;
         me.pow = 0.5 - 0.5 * Math.cos(me.pt * Math.PI * 2 / 1.9);
         if (ui) ui.mark.style.left = (me.pow * 100) + '%';
@@ -7105,7 +7115,7 @@
       if (!isWinterFloor() || !state.currentMapImg) return;
       drawSheet();
       const list = shown().slice();
-      if (me && (me.phase === 'aim' || me.phase === 'wait')) list.push({ s: START, q: 0, c: turnC(st.n || 0) });
+      if (me && (me.phase === 'aim' || me.phase === 'wait')) list.push({ s: START, q: me.q, c: turnC(st.n || 0) });
       list.sort((a, b) => toScreen(a.s, a.q).y - toScreen(b.s, b.q).y)
         .forEach(p => { const a = p.out ? Math.max(0, 1 - (p.outT || 0) / 0.6) : 1; if (a > 0) drawStone(p, a); });
       if (sim && sim.sweep) { // 스위핑: 스톤 앞 얼음에 솔질 자국
@@ -7123,11 +7133,11 @@
     function draw() {
       if (!isWinterFloor() || !state.currentMapImg) return;
       if (me && me.phase === 'aim') {
-        const a = me.ang * Math.PI / 180, L = 260 + me.pow * 200;
+        const a = me.ang * Math.PI / 180, L = (TEE + RINGS[0] - START) / Math.cos(a);
         ctx.save(); ctx.setLineDash([8, 7]); ctx.lineWidth = 3; ctx.strokeStyle = 'rgba(250,204,21,.85)';
-        line(START, 0, START + Math.cos(a) * L, Math.sin(a) * L);
+        line(START, me.q, START + Math.cos(a) * L, me.q + Math.sin(a) * L);
         ctx.setLineDash([]);
-        const e = toScreen(START + Math.cos(a) * L, Math.sin(a) * L);
+        const e = toScreen(START + Math.cos(a) * L, me.q + Math.sin(a) * L);
         ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(e.x, e.y, 5, 0, Math.PI * 2); ctx.fill();
         ctx.restore();
       } else if (!me && nearHack(240)) {
@@ -7171,7 +7181,7 @@
     return {
       update: update, draw: draw, drawUnder: drawUnder, interact: interact, mount: mount, busy: () => !!me,
       _state: () => ({ st: st, sim: sim && { n: sim.list.length, mine: sim.mine, age: sim.age }, me: me && { phase: me.phase, ang: me.ang, pow: me.pow }, db: dbOn() }),
-      _aim: (ang, pow) => { if (me && me.phase === 'aim') { me.ang = ang; me.pt = Math.acos(1 - 2 * pow) * 1.9 / (Math.PI * 2); me.pow = pow; me.since = 0; release(); } },
+      _aim: (ang, pow, q) => { if (me && me.phase === 'aim') { me.ang = ang; me.q = q || 0; me.pt = Math.acos(1 - 2 * pow) * 1.9 / (Math.PI * 2); me.pow = pow; me.since = 0; release(); } },
       _hack: () => toScreen(HACK, 0), _toScreen: toScreen, _fromScreen: fromScreen
     };
   })();
