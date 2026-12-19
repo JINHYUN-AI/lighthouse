@@ -1406,8 +1406,18 @@
         applySpawn(img);
         res(img);
       };
-      img.onerror = () => { console.error("Map Load Error"); res(null); };
-      img.src = "https://drive.google.com/thumbnail?id=" + activeMapFileId + "&sz=w4000";
+      // [지도 멈춤 수정 2026-12-19] 그림을 못 받으면 다른 주소로 다시 받아 본다(썸네일 → lh3 → 썸네일 다시)
+      const srcs = ["https://drive.google.com/thumbnail?id=" + activeMapFileId + "&sz=w4000",
+        "https://lh3.googleusercontent.com/d/" + activeMapFileId + "=w4000",
+        "https://drive.google.com/thumbnail?id=" + activeMapFileId + "&sz=w4000&r=" + Date.now()];
+      let si = 0;
+      img.onerror = () => {
+        console.error("Map Load Error", si + 1, '/', srcs.length);
+        si++;
+        if (si < srcs.length) setTimeout(() => { img.src = srcs[si]; }, 600 * si);
+        else res(null);
+      };
+      img.src = srcs[0];
     });
 
     // 2. 부가 리소스(충돌/가림/컬러/오브젝트) — getMapImageBase64 (Base64) 방식 유지
@@ -1441,7 +1451,7 @@
     const pFountain = loadFountainImages();
 
     loadVisual().then(img => {
-      if (!img) return;
+      if (!img) throw new Error('MAP_IMG_FAIL'); // 그림 없이 '준비 완료'로 넘어가지 않게(캐릭터 멈춤 방지)
       return pAvatar.then(() => img);
     }).then(img => {
       if (!img) return;
@@ -1459,6 +1469,8 @@
       return Promise.race([pFountain, new Promise(r => setTimeout(r, 8000))]);
     }).then(() => {
       state.mapLoaded = true;
+      if (state.mapLoadFail) { const me = document.querySelector('#world-loading-overlay .loading-msg'); if (me && me.dataset.orig) me.textContent = me.dataset.orig; }
+      state.mapLoadFail = 0;
       state.avatar.spawnTimer = 2.0;
       if (!state.quietLoad) { // [겨울왕국] 출입구 이동 때는 입장 화면·장식을 다시 하지 않는다
         setTimeout(hideWorldLoading, 200);
@@ -1475,8 +1487,29 @@
 
     }).catch(err => {
       console.error('맵 로드 에러:', err);
+      if (err && err.message === 'MAP_IMG_FAIL') { mapLoadFailed(f); return; }
       hideWorldLoading();
     });
+  }
+
+  // [지도 멈춤 수정 2026-12-19] 지도 그림을 끝내 못 받았을 때
+  // - 출입구 이동(quietLoad): PORTAL이 바로 마을로 되돌린다(mapLoadFailAt)
+  // - 처음 입장: 안내와 함께 최대 3번 다시 시도, 그래도 안 되면 새로고침 안내
+  function mapLoadFailed(f) {
+    state.mapLoadFailAt = Date.now();
+    if (state.quietLoad) return;
+    state.mapLoadFail = (state.mapLoadFail || 0) + 1;
+    const n = state.mapLoadFail;
+    const msgEl = document.querySelector('#world-loading-overlay .loading-msg');
+    if (msgEl && !msgEl.dataset.orig) msgEl.dataset.orig = msgEl.textContent; // 원래 안내 문구(성공하면 되돌림)
+    const wl = document.getElementById('world-loading-overlay');
+    if (wl) wl.classList.remove('overlay-hidden');
+    if (n <= 3) {
+      if (msgEl) msgEl.textContent = '지도를 다시 불러오는 중이에요… (' + n + '/3)';
+      setTimeout(() => loadFloorMap(f), 2500 * n);
+    } else if (msgEl) {
+      msgEl.textContent = '지도를 불러오지 못했어요. 잠시 뒤 새로고침해 주세요.';
+    }
   }
 
   // [v9.2] 컬러 맵 데이터 분석 엔진
@@ -3614,7 +3647,7 @@
         loadFloorMap(floor);
         const t0 = Date.now();
         const wait = setInterval(() => {
-          if (!state.mapLoaded && Date.now() - t0 < 30000) return;
+          if (!state.mapLoaded && Date.now() - t0 < 30000 && !((state.mapLoadFailAt || 0) >= t0)) return; // 그림을 못 받으면 바로 되돌림
           clearInterval(wait);
           state.quietLoad = false;
           state.pendingSpawn = null;
@@ -3675,7 +3708,7 @@
   })();
 
   function update(dt) {
-    if (!state.mapLoaded) return;
+    if (!state.mapLoaded || !state.currentMapImg) return; // [지도 멈춤 수정] 지도 그림이 없으면 이동 계산을 건너뜀
     const av = state.avatar;
 
     // [신규] 체력 자동 회복 (초당 1씩, 최대 100까지)
@@ -5792,6 +5825,7 @@
         const counts = b.gid && b.gid === joinedId && playing(); // 경기 시간 안에 던지고 맞은 것만 센다
         if (b.target === 'me') {
           caps.set(me, CAP); startSpin(me, { x: me.x, y: me.y }); try { GUIDE.cancel(); } catch (e) { }
+          HAPTIC.buzz(70); // [진동] 눈에 맞으면 살짝
           if (counts && b.fromPlayer) { myGot++; share({ snowGameId: joinedId, snowGot: myGot }); }
         } else if (b.target) {
           hit(b.target);
@@ -6385,6 +6419,14 @@
       const book = el('button', 'flex:1;border:0;border-radius:10px;padding:7px;font:700 13px sans-serif;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;', '📖 도감');
       const quit = el('button', 'flex:1;border:0;border-radius:10px;padding:7px;font:700 13px sans-serif;background:rgba(248,113,113,.35);color:#fff;cursor:pointer;', '✕ 그만하기');
       row.appendChild(book); row.appendChild(quit);
+      // [진동] 📳 켜기/끄기(진동이 되는 휴대폰에서만 보임)
+      if (HAPTIC.can()) {
+        const vib = el('button', 'flex:0 0 auto;border:0;border-radius:10px;padding:7px 9px;font:700 13px sans-serif;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;', '');
+        const syncVib = () => { vib.textContent = HAPTIC.isOff() ? '📴 진동' : '📳 진동'; vib.style.opacity = HAPTIC.isOff() ? '.6' : '1'; };
+        vib.addEventListener('click', () => { HAPTIC.setOff(!HAPTIC.isOff()); syncVib(); if (!HAPTIC.isOff()) HAPTIC.buzz(60); });
+        syncVib();
+        row.insertBefore(vib, book);
+      }
       side.appendChild(msg); side.appendChild(act); side.appendChild(row);
       box.appendChild(meter); box.appendChild(prog); box.appendChild(side);
       ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
@@ -6547,6 +6589,7 @@
     function stop(byUser) {
       if (!me) return;
       me = null; holding = false;
+      HAPTIC.stop(); // [진동] 낚시를 그만두면 즉시 멈춤
       if (ui) ui.box.style.display = 'none';
       share({ fishHole: 0 });
       if (byUser) toast('🎣 낚시를 마쳤어요. 📖 도감은 다음에도 볼 수 있어요.');
@@ -6555,13 +6598,14 @@
       me.phase = 'bite'; me.t = 1.1;
       setMsg('❗ 입질이에요! 지금 누르세요!');
       ui.act.style.background = '#fde047';
+      HAPTIC.buzz([220, 90, 220]); // [진동] 부르르-부르르: 물었어요!
       beep([[880, 0.09, 'square'], [1180, 0.12, 'square']]);
     }
     function hook() {
       const kd = pickKind();
       me.phase = 'reel'; me.kind = kd;
       me.zh = Math.max(0.2, 0.36 - 0.04 * kd.diff);
-      me.z = 0.5 - me.zh / 2; me.zv = 0; me.fy = 0.5; me.fv = 0; me.ft = 0; me.goal = 0.5; me.prog = 0.3;
+      me.z = 0.5 - me.zh / 2; me.zv = 0; me.fy = 0.5; me.fv = 0; me.ft = 0; me.goal = 0.5; me.prog = 0.3; me.hz = 0;
       ui.meter.style.display = 'block'; ui.prog.style.display = 'block';
       ui.zone.style.height = (me.zh * 100) + '%';
       ui.fish.textContent = kd.junk ? '❔' : (kd.gold ? '✨' : '🐟');
@@ -6599,6 +6643,9 @@
       show = { kind: kd, cm: cm, t: 2.8 };
       splashes.push({ x: me.c.x, y: me.c.y, t: 0 });
       beep(kd.junk ? [[330, 0.12], [262, 0.2]] : [[660, 0.08], [880, 0.08], [1320, 0.18]]);
+      // [진동] 잡았다! 짧게 세 번 + 길게(황금빙어는 더 화려하게, 꽝은 짧게 한 번)
+      HAPTIC.stop();
+      HAPTIC.buzz(kd.junk ? [60] : kd.gold ? [80, 50, 80, 50, 80, 50, 80, 120, 500] : [80, 60, 80, 60, 80, 120, 300]);
       share({ fishAt: Date.now(), fishKind: kd.id, fishCm: cm, fishBig: big });
       if (big) setTimeout(() => banner(clip(String(state.avatar.name || '나'), 12), kd, cm, kd.gold ? 'gold' : 'record'), 700);
       next('잡았어요! 다시 찌를 지켜보세요… 🎣');
@@ -6628,7 +6675,7 @@
       const hold = holding || ks.Space || ks.KeyF;
       if (me.phase === 'drill') { me.t -= dt; if (me.t <= 0) { me.phase = 'wait'; me.t = waitTime(2, 6); setMsg('구멍이 뚫렸어요! 찌를 지켜보세요… 🎣'); } }
       else if (me.phase === 'wait') { me.t -= dt; if (me.t <= 0) bite(); }
-      else if (me.phase === 'bite') { me.t -= dt; if (me.t <= 0) { beep([[300, 0.15]]); next('앗, 놓쳤어요! 다시 기다려요… 🎣'); } }
+      else if (me.phase === 'bite') { me.t -= dt; if (me.t <= 0) { beep([[300, 0.15]]); HAPTIC.buzz(300); next('앗, 놓쳤어요! 다시 기다려요… 🎣'); } }
       else if (me.phase === 'reel') {
         const kd = me.kind;
         // 초록 칸: 누르면 올라가고 떼면 내려간다
@@ -6650,8 +6697,11 @@
         ui.fish.style.bottom = (me.fy * 100) + '%';
         ui.progBar.style.height = Math.max(0, Math.min(1, me.prog)) * 100 + '%';
         ui.zone.style.background = inZone ? 'rgba(74,222,128,.7)' : 'rgba(74,222,128,.35)';
+        // [진동] 걸려 있는 동안 톡톡톡: 칸 안이면 짧고 약하게, 칸 밖(도망치는 중)이면 길고 세게
+        me.hz -= dt;
+        if (me.hz <= 0) { if (inZone) { HAPTIC.buzz(35); me.hz = 0.45; } else { HAPTIC.buzz(110); me.hz = 0.26; } }
         if (me.prog >= 1) landed();
-        else if (me.prog <= 0) { beep([[392, 0.1], [294, 0.22]]); next('줄이 풀려 도망갔어요… 다시 기다려요 🎣'); }
+        else if (me.prog <= 0) { beep([[392, 0.1], [294, 0.22]]); HAPTIC.buzz(450); next('줄이 풀려 도망갔어요… 다시 기다려요 🎣'); }
       }
     }
 
@@ -8974,6 +9024,22 @@
      - 휴대폰 세로: "가로로 돌려 주세요" 안내
      - 태블릿·PC: 기존과 같다
   ════════════════════════════════════════════════════════════ */
+  /* ════════════════════════════════════════════════════════════
+     [진동 2026-12-19] 휴대폰 진동(안드로이드 크롬·삼성 인터넷). 아이폰은 웹 진동을 막아 두어 동작하지 않는다
+     - 낚시(입질·줄다리기·잡음·놓침)와 눈싸움(내가 맞음)에서만 쓴다
+     - 메타버스에 들어온 터치 기기에서만, 켜기/끄기는 이 기기에 기억(lh_haptic_off)
+  ════════════════════════════════════════════════════════════ */
+  const HAPTIC = (function () {
+    const KEY = 'lh_haptic_off';
+    let off = false;
+    try { off = localStorage.getItem(KEY) === '1'; } catch (e) { }
+    const can = () => typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && document.body.classList.contains('touch-ui');
+    function buzz(p) { if (off || !can()) return false; try { return navigator.vibrate(p); } catch (e) { return false; } }
+    function stop() { if (!can()) return; try { navigator.vibrate(0); } catch (e) { } }
+    function setOff(v) { off = !!v; try { localStorage.setItem(KEY, off ? '1' : '0'); } catch (e) { } if (off) stop(); }
+    return { buzz: buzz, stop: stop, can: can, isOff: () => off, setOff: setOff };
+  })();
+
   const MOBILE_UI = (function () {
     const VH = 480; // 휴대폰 가로에서 맞출 세로 높이(CSS px)
     let on = false, lastContent = '', timer = null;
