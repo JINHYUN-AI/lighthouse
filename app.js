@@ -6422,8 +6422,9 @@
       // [진동] 📳 켜기/끄기(진동이 되는 휴대폰에서만 보임)
       if (HAPTIC.can()) {
         const vib = el('button', 'flex:0 0 auto;border:0;border-radius:10px;padding:7px 9px;font:700 13px sans-serif;background:rgba(255,255,255,.14);color:#fff;cursor:pointer;', '');
-        const syncVib = () => { vib.textContent = HAPTIC.isOff() ? '📴 진동' : '📳 진동'; vib.style.opacity = HAPTIC.isOff() ? '.6' : '1'; };
-        vib.addEventListener('click', () => { HAPTIC.setOff(!HAPTIC.isOff()); syncVib(); if (!HAPTIC.isOff()) HAPTIC.buzz(60); });
+        // 지금 상태를 그대로 보여 준다(켜짐/꺼짐). 누르면 바뀌고, 켤 때는 바로 진동 시험
+        const syncVib = () => { vib.textContent = HAPTIC.isOff() ? '📴 진동 꺼짐' : '📳 진동 켜짐'; vib.style.opacity = HAPTIC.isOff() ? '.6' : '1'; };
+        vib.addEventListener('click', () => { HAPTIC.setOff(!HAPTIC.isOff()); syncVib(); if (!HAPTIC.isOff()) HAPTIC.test(); else { try { GUIDE.toast('📴 진동을 껐어요. 다시 누르면 켜져요.'); } catch (e) { } } });
         syncVib();
         row.insertBefore(vib, book);
       }
@@ -9034,10 +9035,38 @@
     let off = false;
     try { off = localStorage.getItem(KEY) === '1'; } catch (e) { }
     const can = () => typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function' && document.body.classList.contains('touch-ui');
-    function buzz(p) { if (off || !can()) return false; try { return navigator.vibrate(p); } catch (e) { return false; } }
+    // 어떤 브라우저에서 보고 있는지(앱 안 브라우저는 진동을 막는 경우가 많다)
+    function where() {
+      const ua = navigator.userAgent || '';
+      if (/KAKAOTALK/i.test(ua)) return '카카오톡 안 브라우저';
+      if (/NAVER\(inapp|NAVER/i.test(ua) && /inapp/i.test(ua)) return '네이버 앱 안 브라우저';
+      if (/Instagram|FBAN|FBAV|Line\//i.test(ua)) return '앱 안 브라우저';
+      if (/; wv\)/.test(ua)) return '앱 안 브라우저';
+      if (/SamsungBrowser/i.test(ua)) return '삼성 인터넷';
+      if (/Chrome/i.test(ua)) return '크롬';
+      return '이 브라우저';
+    }
+    let warned = false;
+    function say(t) { try { GUIDE.toast(t); } catch (e) { } }
+    function buzz(p) {
+      if (off || !can()) return false;
+      let r = false;
+      try { r = navigator.vibrate(p); } catch (e) { r = false; }
+      // 브라우저가 진동을 거절하면(앱 안 브라우저 등) 한 번만 알려 준다
+      if (r === false && !warned && p !== 0) { warned = true; say('📴 ' + where() + '에서는 진동이 막혀 있어요. 크롬이나 삼성 인터넷으로 열면 진동이 와요.'); }
+      return r;
+    }
     function stop() { if (!can()) return; try { navigator.vibrate(0); } catch (e) { } }
     function setOff(v) { off = !!v; try { localStorage.setItem(KEY, off ? '1' : '0'); } catch (e) { } if (off) stop(); }
-    return { buzz: buzz, stop: stop, can: can, isOff: () => off, setOff: setOff };
+    // 켤 때 바로 시험: 브라우저가 받아들였는지 화면에 알려 준다
+    function test() {
+      let r = false;
+      try { r = navigator.vibrate([200, 80, 200]); } catch (e) { r = false; }
+      if (r) say('📳 진동 켜짐 (' + where() + ') · 지금 부르르 느껴지지 않으면 휴대폰 설정의 진동(무음·방해 금지·진동 세기)을 확인해 주세요.');
+      else say('📴 ' + where() + '에서는 진동이 막혀 있어요. 크롬이나 삼성 인터넷으로 열면 진동이 와요.');
+      return r;
+    }
+    return { buzz: buzz, stop: stop, can: can, isOff: () => off, setOff: setOff, test: test, where: where };
   })();
 
   const MOBILE_UI = (function () {
