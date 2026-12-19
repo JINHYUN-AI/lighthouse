@@ -3667,7 +3667,7 @@
     function draw() {
       if (!state.currentMapImg) return;
       const mw = state.currentMapImg.width, mh = state.currentMapImg.height;
-      if (isMainFloor() && hasWinter()) sign(0.567 * mw, mh - 62, '❄️ 겨울왕국 가는 길 ↓');
+      if (isMainFloor() && hasWinter()) sign(0.567 * mw, mh - 62, '❄️ 얼음왕국 축제장으로 가는 길 ↓');
       else if (isWinterFloor()) sign(0.5 * mw, 52, '🏠 마을로 돌아가기 ↑');
     }
 
