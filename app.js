@@ -508,12 +508,26 @@
     entering: false,
     pendingLegacy: null,
     currentId: '',
+    userOff: false, // 사용자가 직접 끈 경우에만 true — 그 외에는 항상 켜 둔다
+    _bound: false,
     init() {
       if (this.el) return;
       this.el = document.getElementById('metaverse-bgm');
       if (!this.el) return;
       this.el.volume = 0.35;
       this.el.loop = true;
+      this.bindGesture();
+    },
+    // 브라우저가 자동재생을 막았어도, 메타버스 안에서 첫 터치·클릭·키 입력(방향키 포함) 때 바로 재생한다
+    bindGesture() {
+      if (this._bound) return;
+      this._bound = true;
+      const unlock = (e) => {
+        if (e && e.target && e.target.closest && e.target.closest('#hud-bgm-btn')) return;
+        if (this.userOff || !(this.worldVisible || this.entering) || !this.ready || !this.el || !this.el.paused) return;
+        this.el.play().then(() => this.updateIcon()).catch(() => { });
+      };
+      ['pointerup', 'click', 'touchend', 'keydown'].forEach(evt => window.addEventListener(evt, unlock, true));
     },
     loadFromFileId(fileId) {
       this.init();
@@ -549,9 +563,10 @@
       if (this.currentId) { try { this.pos[this.currentId] = el.currentTime; } catch (e) { } }
       const go = () => {
         const wv = this.worldVisible, en = this.entering;
-        this.worldVisible = was; this.entering = false; // 꺼 두었던 사람은 자동 재생하지 않음
+        const allow = was || !this.userOff; // 직접 끈 사람만 자동 재생하지 않음
+        this.worldVisible = allow; this.entering = false;
         this.loadFromFileId(fileId);
-        this.worldVisible = wv; this.entering = en && was;
+        this.worldVisible = wv; this.entering = en && allow;
         el.volume = 0.35;
         const p = this.pos[fileId];
         if (p) { const seek = () => { el.removeEventListener('loadedmetadata', seek); try { el.currentTime = p; } catch (e) { } }; el.addEventListener('loadedmetadata', seek); }
@@ -581,8 +596,10 @@
       this.init();
       if (!this.el || !this.ready) return;
       if (this.el.paused) {
+        this.userOff = false;
         this.play();
       } else {
+        this.userOff = true;
         this.el.pause();
         this.updateIcon();
       }
