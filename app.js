@@ -5679,6 +5679,7 @@
 
     // 발 위치 기준 좌표
     function footOf(t) {
+      if (t.stat) return TOUR.hitPoint(t.stat); // [조각상] 몸통 한가운데
       if (t.pid) { const p = livePlayer(t.pid); return p ? { x: p.x + 32, y: p.y + 90 } : null; }
       if (t.v) return { x: t.v.x, y: t.v.y };
       return { x: t.b.x + 32, y: t.b.y + 90 };
@@ -5686,6 +5687,7 @@
     function targets() {
       const out = VILLAGERS._list().filter(v => v.frames).map(v => ({ key: v, v: v })); // 지금 층에 있는 주민만
       if (isFloor1()) [state.aiBot, state.aiBot2].forEach(b => { if (b && b.active) out.push({ key: b, b: b }); });
+      if (isWinterFloor()) { try { TOUR.statues().forEach(s => out.push({ key: 'stat:' + s.id, stat: s })); } catch (e) { } } // [조각상] 눈덩이로 깨우기
       if (!off || gameOn()) Object.keys(state.otherPlayers || {}).forEach(id => {
         const p = livePlayer(id);
         if (p && (!p.snowOff || gameOn())) out.push({ key: 'p:' + id, pid: id });
@@ -5827,6 +5829,8 @@
           caps.set(me, CAP); startSpin(me, { x: me.x, y: me.y }); try { GUIDE.cancel(); } catch (e) { }
           HAPTIC.buzz(70); // [진동] 눈에 맞으면 살짝
           if (counts && b.fromPlayer) { myGot++; share({ snowGameId: joinedId, snowGot: myGot }); }
+        } else if (b.target && b.target.stat) {
+          if (b.fromMe) { try { TOUR.snowHit(b.target.stat); } catch (e) { } } // [조각상] 내가 던진 눈만 센다
         } else if (b.target) {
           hit(b.target);
           if (counts && b.fromMe && b.target.pid) { myHits++; share({ snowGameId: joinedId, snowHits: myHits }); }
@@ -7940,6 +7944,12 @@
         story: '어두운 밤길을 비추는 얼음 등대예요. 등대의집도 누군가의 길을 밝히는 따뜻한 불빛이 되고 싶어요.' }
     ];
     const KEY = 'lh_winter_stamps', R = 300, FX_SEC = 3;
+    // 눈덩이 깨우기: 연속 5번(마지막 맞힌 뒤 4초 안에 다음 눈) → F키와 같은 깨어남, 계속 맞히면 계속 움직이고 10번에 한 번 더 크게
+    const NEED = 5, BIG = 10, GAP = 4000;
+    const TAG = { dragon: [900, 1590], fairy: [470, 1800], bear: [1390, 1820], tower: [955, 1985] }; // 횟수 표시 자리(4000 기준)
+    const TONE = { dragon: { f: 110, type: 'triangle', len: 0.2, ring: 0 }, fairy: { f: 300, type: 'sine', len: 0.12, ring: 3 },
+      bear: { f: 85, type: 'triangle', len: 0.16, ring: 0 }, tower: { f: 240, type: 'sine', len: 0.14, ring: 4 } };
+    let combo = {};
     let fx = [], card = null, cardFor = null, btnEl = null, seen = {}, clean = null, cleanSrc = '', cleanWait = null;
 
     const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
@@ -7982,9 +7992,9 @@
         chime(s.id === 'dragon' ? [[392, 0.12, 'triangle'], [523, 0.12, 'triangle'], [784, 0.3]] : s.id === 'tower' ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.35]] : [[880, 0.08], [1175, 0.08], [1568, 0.25]]);
       }
     }
-    function interact() {
-      const s = near();
-      if (!s) return false;
+    function interact() { const s = near(); if (!s) return false; awaken(s); return true; }
+    // F키 또는 눈덩이 5번: 깨어남 + 스탬프 + 이야기 카드
+    function awaken(s) {
       wake(s, true);
       share({ tourFx: s.id + '|w', tourAt: Date.now() });
       const v = load(), had = !!v.s[s.id];
@@ -7994,7 +8004,53 @@
       save(v);
       showCard(s, had ? '' : '🎉 스탬프를 받았어요!');
       if (first) setTimeout(badge, 1300);
-      return true;
+    }
+
+    // ---------- 눈덩이로 깨우기 ----------
+    function ac() {
+      try {
+        if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+        if (audio.state === 'suspended') audio.resume();
+        return audio;
+      } catch (e) { return null; }
+    }
+    function thud(s, n) { // 퍽! 맞힐수록 음이 올라간다(조각상마다 소리 다름)
+      const a = ac(); if (!a) return;
+      const T = TONE[s.id] || TONE.dragon, t = a.currentTime, f = T.f * Math.pow(1.13, Math.max(0, n - 1));
+      const tone = (type, f0, f1, dur, vol, delay) => {
+        const o = a.createOscillator(), g = a.createGain(), st = t + (delay || 0);
+        o.type = type; o.frequency.setValueAtTime(f0, st); o.frequency.exponentialRampToValueAtTime(f1, st + dur * 0.6);
+        g.gain.setValueAtTime(0.0001, st); g.gain.exponentialRampToValueAtTime(vol, st + 0.006); g.gain.exponentialRampToValueAtTime(0.0001, st + dur);
+        o.connect(g); g.connect(a.destination); o.start(st); o.stop(st + dur + 0.02);
+      };
+      tone(T.type, f * 1.9, f, T.len, 0.26);
+      tone('square', 1400, 500, 0.025, 0.05);
+      if (T.ring) tone('sine', f * T.ring, f * T.ring, 0.5, 0.07, 0.02);
+    }
+    function statues() { return isWinterFloor() ? ST : []; }
+    function hitPoint(s) { const kk = k(); return { x: s.box[0] * kk, y: (s.box[1] + 40) * kk }; }
+    function keepWake(s) { // 깨어난 뒤 계속 맞히면 연출이 이어진다
+      const now = performance.now(), e = fx.find(x => x.kind === 'w' && x.s === s);
+      if (e) e.t0 = now - Math.min(now - e.t0, 1400); else wake(s, false);
+    }
+    function snowHit(s) {
+      if (!isWinterFloor()) return;
+      const now = performance.now(), c = combo[s.id] || (combo[s.id] = { n: 0, last: 0, shared: 0 });
+      if (now - c.last > GAP) c.n = 0;
+      c.n++; c.last = now;
+      fx.push({ kind: 'h', s: s, n: c.n, t0: now });
+      try { HAPTIC.buzz(c.n >= NEED ? [40, 30, 40] : 35); } catch (e) { }
+      if (c.n < NEED) { thud(s, c.n); return; }
+      if (c.n === NEED) { thud(s, NEED); awaken(s); c.shared = now; return; }
+      thud(s, 3 + (c.n % 3));
+      keepWake(s);
+      if (now - c.shared > 2500) { c.shared = now; share({ tourFx: s.id + '|w', tourAt: Date.now() }); }
+      if (c.n === BIG) {
+        fx.push({ kind: 'h', s: s, n: 9, t0: now });
+        try { FISH.fireworks(1.6); } catch (e) { }
+        chime([[523, 0.08], [784, 0.08], [1047, 0.08], [1568, 0.3]]);
+        toast('🎉 ' + BIG + '번 연속! ' + s.name + '이(가) 신났어요!');
+      }
     }
 
     // ---------- 스탬프 카드 ----------
@@ -8024,7 +8080,7 @@
         card.appendChild(el('div', 'font-size:13.5px;color:#334155;margin-top:4px;', s.story));
       } else {
         card.appendChild(el('div', 'font-size:17px;font-weight:900;', '🏅 겨울왕국 스탬프 투어'));
-        card.appendChild(el('div', 'font-size:13px;color:#475569;', '광장의 얼음 조각상 앞에서 F키를 누르면 조각상이 깨어나고 스탬프를 받아요.'));
+        card.appendChild(el('div', 'font-size:13px;color:#475569;', '광장의 얼음 조각상에 눈덩이(S키)를 연속 5번 맞히거나 F키를 누르면 조각상이 깨어나고 스탬프를 받아요.'));
       }
       card.appendChild(stampRow(v));
       card.appendChild(el('div', 'text-align:center;font-size:12.5px;color:' + (v.done ? '#b45309' : '#475569') + ';font-weight:800;',
@@ -8174,11 +8230,11 @@
 
     function update() {
       if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
-      if (!isWinterFloor()) { closeCard(); fx = []; return; }
+      if (!isWinterFloor()) { closeCard(); fx = []; combo = {}; return; }
       watchOthers();
       if (card && cardFor && near() !== cardFor) closeCard(); // 멀어지면 카드 닫기
       const now = performance.now();
-      fx = fx.filter(e => now - e.t0 < (e.kind === 'p' ? 700 : FX_SEC * 1000));
+      fx = fx.filter(e => now - e.t0 < (e.kind === 'p' || e.kind === 'h' ? 700 : FX_SEC * 1000));
     }
 
     // ---------- 그리기(캐릭터 위) ----------
@@ -8240,10 +8296,43 @@
       }
       ctx.restore();
     }
+    // 맞힐 때마다: 얼음빛 물결 + 점점 밝아지는 조각상(횟수가 쌓일수록 흰색→하늘색→금빛)
+    function drawHit(e, now) {
+      const s = e.s, kk = k(), t = (now - e.t0) / 700, cx = s.box[0] * kk, cy = s.box[1] * kk, n = Math.min(e.n, 9);
+      const col = n >= 5 ? '254,240,138' : n >= 4 ? '125,211,252' : n >= 3 ? '186,230,253' : '255,255,255';
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const R0 = (120 + n * 14) * kk, gr = ctx.createRadialGradient(cx, cy, 0, cx, cy, R0);
+      gr.addColorStop(0, 'rgba(' + col + ',' + (0.2 + 0.07 * Math.min(n, 5)) * (1 - t) + ')'); gr.addColorStop(1, 'rgba(' + col + ',0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(cx, cy, R0, 0, Math.PI * 2); ctx.fill();
+      ctx.strokeStyle = 'rgba(' + col + ',' + (0.8 * (1 - t)) + ')'; ctx.lineWidth = (4 - 2 * t) * kk;
+      const r = (30 + t * 150) * kk; ctx.beginPath(); ctx.ellipse(cx, cy + 20 * kk, r, r * 0.5, 0, 0, Math.PI * 2); ctx.stroke();
+      if (n >= 4) { ctx.fillStyle = 'rgba(255,255,255,' + (1 - t) + ')'; for (let i = 0; i < 7; i++) { const a = i * 0.9 + e.t0, rr = (40 + t * 90) * kk; star(cx + Math.cos(a) * rr, cy - t * 70 * kk + Math.sin(a) * rr * 0.5, (4 + (i % 3) * 2) * kk, 1 - t); } ctx.globalAlpha = 1; }
+      ctx.restore();
+    }
+    // 연속 횟수 표시(❄ 5칸) + 쌓인 만큼 은은하게 빛남
+    function drawCombo(s, c, now) {
+      const left = 1 - (now - c.last) / GAP; if (left <= 0 || c.n <= 0) return;
+      const kk = k(), p = TAG[s.id], x = p[0] * kk, y = p[1] * kk, done = c.n >= NEED;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const R0 = 150 * kk, gr = ctx.createRadialGradient(s.box[0] * kk, s.box[1] * kk, 0, s.box[0] * kk, s.box[1] * kk, R0);
+      gr.addColorStop(0, 'rgba(' + (done ? '254,240,138' : '186,230,253') + ',' + 0.06 * Math.min(c.n, 6) * Math.min(1, left * 2) + ')'); gr.addColorStop(1, 'rgba(186,230,253,0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(s.box[0] * kk, s.box[1] * kk, R0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+      ctx.save(); ctx.globalAlpha = Math.min(1, left * 3);
+      const w = 5 * 26 + 18;
+      ctx.fillStyle = 'rgba(15,23,42,.65)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x - w / 2, y - 16, w, 30, 15); else ctx.rect(x - w / 2, y - 16, w, 30); ctx.fill();
+      ctx.font = '17px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (let i = 0; i < 5; i++) { ctx.globalAlpha = Math.min(1, left * 3) * (i < c.n ? 1 : 0.28); ctx.fillText(done ? '⭐' : '❄️', x - 52 + i * 26, y); }
+      if (c.n > NEED) { ctx.globalAlpha = Math.min(1, left * 3); ctx.font = 'bold 13px sans-serif'; ctx.fillStyle = '#fde68a'; ctx.fillText('×' + c.n, x + w / 2 + 16, y); }
+      ctx.restore();
+    }
     function draw() {
       if (!isWinterFloor() || !state.currentMapImg) return;
       const now = performance.now();
+      ST.forEach(s => { const c = combo[s.id]; if (c) drawCombo(s, c, now); });
       fx.forEach(e => {
+        if (e.kind === 'h') { try { drawHit(e, now); } catch (err) { } return; }
         if (e.kind === 'w') { try { drawWake(e, now); } catch (err) { } return; }
         const t = (now - e.t0) / 700, r = 30 + t * 90; // 사진 플래시
         ctx.save(); ctx.globalCompositeOperation = 'lighter';
@@ -8256,7 +8345,7 @@
       });
       const s = near();
       if (s && !card) { // 안내
-        const h = foot(), v = load(), txt = '🏅 F키(F버튼): ' + s.name + ' 깨우기' + (v.s[s.id] ? '' : ' · 스탬프');
+        const h = foot(), v = load(), txt = '❄️ 눈덩이(S) 5번 맞히거나 F키: ' + s.name + ' 깨우기' + (v.s[s.id] ? '' : ' · 스탬프');
         ctx.save(); ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
         const w = ctx.measureText(txt).width + 18, y = h.y - 150 + Math.sin(now / 330) * 2;
         ctx.fillStyle = 'rgba(15,23,42,.72)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(h.x - w / 2, y - 15, w, 26, 13); else ctx.rect(h.x - w / 2, y - 15, w, 26); ctx.fill();
@@ -8265,7 +8354,7 @@
     }
 
     function mount(addBtn) {
-      btnEl = addBtn('🏅', '겨울왕국 스탬프 투어 (얼음 조각상 광장에서 F키) · 📸 기념사진', () => {
+      btnEl = addBtn('🏅', '겨울왕국 스탬프 투어 (얼음 조각상 광장에서 눈덩이 5번 맞히기 또는 F키) · 📸 기념사진', () => {
         if (card) { closeCard(); return; }
         if (!interact()) showCard(null, '');
       });
@@ -8273,7 +8362,7 @@
     }
 
     return {
-      update: update, draw: draw, interact: interact, mount: mount, _near: () => { const s = near(); return s && s.id; }, _stamps: load,
+      update: update, draw: draw, interact: interact, mount: mount, snowHit: snowHit, statues: statues, hitPoint: hitPoint, _combo: () => combo, _near: () => { const s = near(); return s && s.id; }, _stamps: load,
       _reset: () => { try { localStorage.removeItem(KEY); } catch (e) { } }, _st: ST, _photo: id => photo(ST.find(s => s.id === id)), _wake: id => wake(ST.find(s => s.id === id), true)
     };
   })();
