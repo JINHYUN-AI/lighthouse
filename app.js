@@ -11173,17 +11173,21 @@
       `;
 
       container.appendChild(noticeEl);
-
-      // 11초 후 자동으로 사라지게 (기존 8초에서 3초 연장)
-      setTimeout(() => {
-        noticeEl.style.transform = 'translateY(-150%)';
-        noticeEl.style.opacity = '0';
-        setTimeout(() => {
-          if (noticeEl.parentNode) container.removeChild(noticeEl);
-          if (container.children.length === 0) container.style.display = 'none';
-        }, 600);
-      }, 11000);
     });
+
+    // 11초 뒤, 나올 때의 역순(마지막 카드부터)으로 0.2초 간격을 두고 위로 올라가며 사라진다 (2026-12-20)
+    // 들어오는 애니메이션(both)이 끝 위치를 붙잡고 있어 transform만 바꾸면 움직이지 않으므로, 나가는 애니메이션으로 바꾼다
+    setTimeout(() => {
+      const cards = Array.from(container.children);
+      cards.reverse().forEach((el, i) => {
+        el.style.animationDelay = (i * 0.2) + 's';
+        el.classList.add('leaving');
+      });
+      setTimeout(() => {
+        container.innerHTML = '';
+        container.style.display = 'none';
+      }, 600 + Math.max(0, cards.length - 1) * 200 + 50);
+    }, 11000);
   }
 
   /**

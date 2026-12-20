@@ -7825,3 +7825,13 @@
     touch-action: manipulation;
   }
 
+  /* [메타버스 공지 카드 퇴장 2026-12-20] 나올 때(위에서 내려옴)의 반대로 위로 올라가며 사라진다. 순서는 app.js가 역순 지연으로 정함 */
+  .meta-drop-notice.leaving,
+  .meta-drop-notice.notice-pink.leaving {
+    animation: noticeLiftOut 0.6s cubic-bezier(0.55, 0, 0.75, 0.2) both;
+  }
+  @keyframes noticeLiftOut {
+    0% { opacity: 1; transform: translateY(0) scale(1); }
+    100% { opacity: 0; transform: translateY(-100px) scale(0.9); }
+  }
+
