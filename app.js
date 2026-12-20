@@ -5850,6 +5850,7 @@
           if (b.fromMe) { try { TOUR.snowHit(b.target.stat); } catch (e) { } } // [조각상] 내가 던진 눈만 센다
         } else if (b.target) {
           hit(b.target);
+          if (b.fromMe && (b.target.v || b.target.pid)) { try { TOUR.mission('snow'); } catch (e) { } } // [오늘의 미션]
           if (counts && b.fromMe && b.target.pid) { myHits++; share({ snowGameId: joinedId, snowHits: myHits }); }
         }
         return false;
@@ -6660,7 +6661,7 @@
         share({ fishGameId: joinedId, fishScore: myScore });
         note = '🏁 대회 점수 +' + pt + '점 (합계 ' + myScore + '점)' + (note ? ' · ' + note : '');
       }
-      if (!kd.junk) postBoard(kd, cm);
+      if (!kd.junk) { postBoard(kd, cm); try { TOUR.mission('fish'); } catch (e) { } } // [오늘의 미션]
       resultCard(kd, cm, isNew, isBest, note);
       show = { kind: kd, cm: cm, t: 2.8 };
       splashes.push({ x: me.c.x, y: me.c.y, t: 0 });
@@ -7150,7 +7151,7 @@
         me.phase = 'aim'; me.since = performance.now(); setPhaseUi();
         toast(why === 'end' ? '🥌 이번 엔드가 끝났어요. 곧 새 엔드가 시작돼요!' : why === 'count' ? '🥌 대회 시작 전이에요. 카운트다운이 끝나면 던져 주세요!' : why === 'team' ? '🥌 지금은 ' + color(turnC(st.n || 0)) + ' 팀 차례예요. 우리 팀 차례를 기다려 주세요!' : '🥌 다른 분이 던지는 중이에요. 잠시 뒤에 던져 주세요.');
       };
-      const go = v => { st = fix(v); lastAt = t.at; ensureSim(st.throw); if (me) { me.phase = 'roll'; setPhaseUi(); } renderBoard(true); };
+      const go = v => { try { TOUR.mission('curl'); } catch (e) { } st = fix(v); lastAt = t.at; ensureSim(st.throw); if (me) { me.phase = 'roll'; setPhaseUi(); } renderBoard(true); };
       if (dbOn()) ref.transaction(fn, (err, ok, snap) => { if (err || !ok) { if (err) why = why || 'busy'; fail(); return; } go(snap.val()); }, false);
       else { const r = fn(Object.assign({}, st)); if (!r) fail(); else go(r); }
     }
@@ -7672,6 +7673,7 @@
       me.result = { time: me.t, miss: miss, got: got, total: total };
       const before = rows()[0];
       postBoard(total, got);
+      try { TOUR.mission('sled'); } catch (e) { } // [오늘의 미션]
       const rk = rows().findIndex(r => r.me) + 1;
       resultCard(me.t, got, miss, total, rk, !before || total < before.best);
       beep([[659, 0.08], [880, 0.08], [1175, 0.2]]);
@@ -8009,8 +8011,8 @@
         chime(s.id === 'dragon' ? [[392, 0.12, 'triangle'], [523, 0.12, 'triangle'], [784, 0.3]] : s.id === 'tower' ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.35]] : [[880, 0.08], [1175, 0.08], [1568, 0.25]]);
       }
     }
-    function interact() { const s = near(); if (!s) return false; awaken(s); return true; }
-    // F키 또는 눈덩이 5번: 깨어남 + 스탬프 + 이야기 카드
+    function interact() { return false; } // F키로 깨우기는 없앴다(눈덩이로만)
+    // 눈덩이 5번: 깨어남 + 스탬프 + 역할 카드(용=운세, 요정=소원 눈송이, 북극곰=명언 제조기, 등대=오늘의 미션)
     function awaken(s) {
       wake(s, true);
       share({ tourFx: s.id + '|w', tourAt: Date.now() });
@@ -8019,8 +8021,321 @@
       const n = count(v), first = !v.done && n === ST.length;
       if (first) v.done = true;
       save(v);
-      showCard(s, had ? '' : '🎉 스탬프를 받았어요!');
+      mission('wake');
       if (first) setTimeout(badge, 1300);
+      setTimeout(() => { if (!roleEl && isWinterFloor()) openRole(s, had ? '' : '🎉 스탬프를 받았어요!'); }, first ? 3600 : 1400);
+    }
+
+    // ================= 공용 도구 =================
+    const ROLE_TITLE = { dragon: '오늘의 운세', fairy: '소원 눈송이', bear: '명언 제조기', tower: '오늘의 미션' };
+    const todayKst = () => { const d = new Date(Date.now() + 9 * 3600000); return d.getUTCFullYear() * 10000 + (d.getUTCMonth() + 1) * 100 + d.getUTCDate(); };
+    function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+    const pickR = (r, arr) => arr[Math.floor(r() * arr.length)];
+    function wrapText(g, text, maxW) {
+      const out = [];
+      String(text).split('\n').forEach(par => {
+        let line = '';
+        for (const ch of par) { const t = line + ch; if (g.measureText(t).width > maxW && line) { out.push(line); line = ch === ' ' ? '' : ch; } else line = t; }
+        out.push(line);
+      });
+      return out;
+    }
+    // 글자 카드 그림(미리보기와 저장이 같은 그림)
+    function makeCard(theme, items, foot) {
+      const W = 900, P = 60, m = document.createElement('canvas').getContext('2d');
+      let y = P + 24; const L = [];
+      items.forEach(it => {
+        const font = (it.bold ? '800 ' : '600 ') + it.size + 'px "Noto Sans KR",sans-serif';
+        m.font = font;
+        const lines = wrapText(m, it.text, W - P * 2);
+        L.push({ it: it, font: font, lines: lines, y: y });
+        y += lines.length * it.size * 1.42 + (it.gap === undefined ? 14 : it.gap);
+      });
+      const H = Math.ceil(y + 96);
+      const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+      const g = cv.getContext('2d');
+      const gr = g.createLinearGradient(0, 0, W * 0.4, H); gr.addColorStop(0, theme[0]); gr.addColorStop(1, theme[1]);
+      g.fillStyle = gr; g.fillRect(0, 0, W, H);
+      const rr = rng(H * 7 + W);
+      for (let i = 0; i < 46; i++) { g.fillStyle = 'rgba(255,255,255,' + (0.35 + rr() * 0.5) + ')'; g.beginPath(); g.arc(rr() * W, rr() * H, 2 + rr() * 5, 0, Math.PI * 2); g.fill(); }
+      g.strokeStyle = 'rgba(255,255,255,.95)'; g.lineWidth = 8; g.strokeRect(18, 18, W - 36, H - 36);
+      L.forEach(b => {
+        g.font = b.font; g.fillStyle = b.it.color || '#0f172a'; g.textBaseline = 'top';
+        g.textAlign = b.it.align === 'center' ? 'center' : 'left';
+        b.lines.forEach((ln, i) => g.fillText(ln, b.it.align === 'center' ? W / 2 : P, b.y + i * b.it.size * 1.42));
+      });
+      g.font = '600 22px "Noto Sans KR",sans-serif'; g.textAlign = 'center'; g.fillStyle = '#475569'; g.fillText(foot || '❄️ 등대의집 겨울왕국', W / 2, H - 64);
+      return cv.toDataURL('image/jpeg', 0.92);
+    }
+    const bstyle = 'flex:1;border:0;border-radius:12px;padding:10px;font:800 14px sans-serif;cursor:pointer;';
+    function showImage(body, url, fname, again, againTxt) {
+      body.textContent = '';
+      const img = el('img', 'width:100%;display:block;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.25);'); img.src = url; img.alt = '카드';
+      const row = el('div', 'display:flex;gap:8px;margin-top:10px;');
+      const dl = el('a', bstyle + 'background:#0ea5e9;color:#fff;text-align:center;text-decoration:none;', '💾 카드 저장'); dl.href = url; dl.download = fname;
+      const ag = el('button', bstyle + 'background:#e2e8f0;color:#334155;', againTxt); ag.addEventListener('click', again);
+      row.appendChild(dl); row.appendChild(ag); body.appendChild(img); body.appendChild(row);
+    }
+    function sel(opts, val) {
+      const s = el('select', 'flex:1;min-width:0;padding:9px 6px;border-radius:10px;border:1px solid #93c5fd;background:#fff;font:700 15px sans-serif;color:#0f172a;');
+      opts.forEach(o => { const op = document.createElement('option'); op.value = o[0]; op.textContent = o[1]; if (String(o[0]) === String(val)) op.selected = true; s.appendChild(op); });
+      return s;
+    }
+    function popBadge(emo, title, sub) {
+      const wrap = document.getElementById('world-container') || document.body;
+      const c = el('div', 'position:absolute;left:50%;top:26%;transform:translate(-50%,-50%) scale(.8);z-index:77;padding:18px 26px;border-radius:22px;text-align:center;' +
+        'background:linear-gradient(160deg,#fff7d6,#fde68a);color:#78350f;font:800 15px/1.5 sans-serif;box-shadow:0 18px 50px rgba(120,53,15,.4);opacity:0;transition:all .3s ease;pointer-events:none;');
+      c.appendChild(el('div', 'font-size:40px;', emo)); c.appendChild(el('div', 'font-size:21px;font-weight:900;', title)); c.appendChild(el('div', 'font-size:13.5px;', sub));
+      wrap.appendChild(c);
+      requestAnimationFrame(() => { c.style.opacity = '1'; c.style.transform = 'translate(-50%,-50%) scale(1)'; });
+      setTimeout(() => { c.style.opacity = '0'; setTimeout(() => c.remove(), 350); }, 4200);
+      try { FISH.fireworks(2.4); } catch (e) { }
+      chime([[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.15], [1319, 0.4]]);
+    }
+
+    // ================= 🐉 오늘의 운세 =================
+    const ZOD = ['쥐', '소', '호랑이', '토끼', '용', '뱀', '말', '양', '원숭이', '닭', '개', '돼지'];
+    const ZOD_T = ['영리하고 재치 있는', '성실하고 든든한', '용감하고 씩씩한', '온화하고 다정한', '당당하고 기운찬', '차분하고 지혜로운', '활기차고 자유로운', '따뜻하고 순한', '재주 많고 유쾌한', '부지런하고 꼼꼼한', '의리 있고 믿음직한', '복스럽고 너그러운'];
+    const STAR = [['염소자리', '♑', '책임감 있는', 1, 19], ['물병자리', '♒', '아이디어가 반짝이는', 2, 18], ['물고기자리', '♓', '감수성이 풍부한', 3, 20], ['양자리', '♈', '열정 가득한', 4, 19], ['황소자리', '♉', '느긋하고 듬직한', 5, 20],
+      ['쌍둥이자리', '♊', '호기심 많은', 6, 21], ['게자리', '♋', '정이 많은', 7, 22], ['사자자리', '♌', '당당하고 넉넉한', 8, 22], ['처녀자리', '♍', '꼼꼼하고 세심한', 9, 22], ['천칭자리', '♎', '균형 잡힌 멋쟁이', 10, 22], ['전갈자리', '♏', '집중력이 깊은', 11, 21], ['사수자리', '♐', '자유롭고 낙천적인', 12, 21]];
+    function zodiacOf(y, m, d) { // 음력 설 기준(브라우저의 음력 달력으로 계산, 안 되면 양력 해 기준)
+      let yy = y;
+      try { const p = new Intl.DateTimeFormat('en-u-ca-chinese', { year: 'numeric' }).formatToParts(new Date(y, m - 1, d, 12)).find(x => x.type === 'relatedYear'); if (p) yy = Number(p.value) || y; } catch (e) { }
+      return ((yy - 4) % 12 + 12) % 12;
+    }
+    function starOf(m, d) { // 해당 월의 경계일 이전이면 앞 별자리
+      let i = m - 1; return d <= STAR[i][4] ? STAR[i] : STAR[(i + 1) % 12];
+    }
+    function starIdx(m, d) { return d <= STAR[m - 1][4] ? m - 1 : m % 12; }
+    const TOTAL = { high: ['오늘은 하는 일마다 술술 풀리는 날이에요. 마음먹은 일을 시작해 보세요.', '좋은 기운이 가득해요. 웃는 얼굴이 행운을 불러옵니다.', '반가운 소식이 찾아올 수 있는 날이에요. 전화기를 곁에 두세요.', '칭찬받을 일이 생겨요. 겸손하게 받으면 복이 두 배가 됩니다.', '막혔던 일이 풀리는 날이에요. 용이 뒤에서 힘을 보태고 있어요.'],
+      mid: ['무난하고 평온한 하루예요. 작은 즐거움을 하나 찾아보세요.', '서두르지 않으면 좋은 결과가 따라와요. 한 걸음씩 가요.', '평범해서 더 고마운 날이에요. 곁의 사람에게 안부를 전해 보세요.', '차 한 잔의 여유가 행운을 부릅니다. 잠깐 쉬어 가세요.', '꾸준함이 힘이 되는 날이에요. 하던 일을 이어서 하면 좋아요.'],
+      low: ['오늘은 천천히 가는 날이에요. 급할수록 돌아가면 길이 보입니다.', '마음이 조금 무거울 수 있어요. 따뜻한 음식과 가벼운 산책이 약이에요.', '욕심을 내려놓으면 마음이 편해지는 날이에요. 쉬는 것도 일이랍니다.', '작은 실수는 웃어넘기세요. 내일은 더 좋은 날이 됩니다.', '혼자 끙끙대지 말고 주변에 도움을 청해 보세요. 용이 응원해요.'] };
+    const CATS = [
+      ['재물', '💰', { high: ['뜻밖의 기쁜 소식이나 작은 행운이 있어요.', '아껴 둔 보람이 보이는 날이에요.', '좋은 선택을 하기 쉬운 날이에요.', '나눔이 복이 되어 돌아와요.'], mid: ['수입과 지출이 균형을 이뤄요.', '계획한 만큼만 쓰면 마음이 편해요.', '작은 절약이 큰 안심이 됩니다.', '급한 지출만 아니면 무난해요.'], low: ['충동구매는 한 번 더 생각해 보세요.', '큰 결정은 내일로 미루면 좋아요.', '지갑 단속이 필요한 날이에요.', '돈보다 마음 챙기기가 먼저예요.'] }],
+      ['건강', '💪', { high: ['몸이 가볍고 기운이 넘쳐요. 가벼운 운동하기 좋아요.', '잠을 푹 잔 듯 개운한 하루예요.', '활력이 솟는 날이에요. 햇볕을 쬐어 보세요.', '입맛도 좋고 컨디션도 좋아요.'], mid: ['평소와 같은 컨디션이에요. 물을 자주 마셔요.', '스트레칭 한 번이면 더 좋아져요.', '무리하지 않으면 괜찮아요.', '따뜻한 차가 몸을 편하게 해 줘요.'], low: ['조금 피곤할 수 있어요. 일찍 쉬세요.', '찬바람을 조심하고 따뜻하게 입으세요.', '무리한 활동은 피하고 천천히 움직이세요.', '푹 자는 것이 오늘의 보약이에요.'] }],
+      ['인연', '💞', { high: ['반가운 사람을 만나거나 연락이 올 수 있어요.', '웃음이 사람을 끌어당기는 날이에요.', '마음을 표현하면 따뜻하게 돌아와요.', '새로운 만남이 기분 좋은 인연이 돼요.'], mid: ['주변 사람과 평온하게 지내요.', '안부 인사 한마디가 관계를 단단하게 해요.', '들어 주는 것이 최고의 선물이에요.', '가까운 사람과 차 한 잔 어때요?'], low: ['말 한마디를 한 번 더 생각하고 하세요.', '오해는 솔직한 대화로 풀려요.', '혼자만의 시간도 필요한 날이에요.', '서운해도 먼저 웃어 주면 풀려요.'] }],
+      ['일', '📌', { high: ['하던 일에 성과가 보여요. 자신감을 가져요.', '좋은 아이디어가 떠오르는 날이에요.', '도움 주는 사람이 나타나요.', '집중력이 좋아 마무리가 깔끔해요.'], mid: ['꾸준히 하면 결과가 따라와요.', '순서를 정리하면 훨씬 수월해요.', '한 가지씩 차근차근 끝내 보세요.', '동료와 나누면 일이 가벼워져요.'], low: ['서두르면 실수하기 쉬워요. 확인 한 번 더!', '어려우면 쉬운 일부터 시작해 보세요.', '혼자 짊어지지 말고 도움을 청하세요.', '오늘은 정리하고 쉬어 가는 날로 삼아요.'] }]];
+    const ADV = ['따뜻한 물을 자주 마시면 행운이 오래가요.', '오늘 만나는 사람에게 먼저 인사해 보세요.', '깊게 숨을 세 번 쉬고 시작하면 일이 잘 풀려요.', '창문을 열어 신선한 공기를 마셔 보세요.', '고마운 사람 한 명을 떠올려 보세요.', '걷는 동안 하늘을 한 번 올려다보세요.', '좋아하는 노래를 흥얼거리면 기운이 나요.', '작은 약속 하나를 꼭 지켜 보세요.', '웃음은 용도 반하게 하는 힘이에요.', '저녁엔 일찍 쉬어 내일을 준비해요.'];
+    const LCOL = ['하늘색', '연두색', '분홍색', '노란색', '보라색', '흰색', '주황색', '남색'];
+    const LITEM = ['따뜻한 차', '털장갑', '작은 손거울', '좋아하는 노래', '수첩', '따뜻한 양말', '손수건', '과일 한 조각', '편지 한 줄', '화분'];
+    const WD = ['일', '월', '화', '수', '목', '금', '토'];
+    const stars = n => '★'.repeat(n) + '☆'.repeat(5 - n);
+    function fortuneCard(y, m, d) {
+      const day = todayKst(), r = rng((y * 10000 + m * 100 + d) * 7919 + day * 31 + 17);
+      const z = zodiacOf(y, m, d), st = STAR[starIdx(m, d)];
+      const total = 2 + Math.floor(r() * 4), tier = n => n >= 4 ? 'high' : n === 3 ? 'mid' : 'low';
+      const items = [
+        { text: '🐉 오늘의 운세', size: 44, bold: true, align: 'center', color: '#0c4a6e', gap: 6 },
+        { text: (() => { const t = new Date(Date.now() + 9 * 3600000); return t.getUTCFullYear() + '.' + String(t.getUTCMonth() + 1).padStart(2, '0') + '.' + String(t.getUTCDate()).padStart(2, '0') + ' (' + WD[t.getUTCDay()] + ')'; })(), size: 24, align: 'center', color: '#475569', gap: 22 },
+        { text: ZOD[z] + '띠 · ' + st[1] + ' ' + st[0], size: 34, bold: true, align: 'center', color: '#0f172a', gap: 4 },
+        { text: ZOD_T[z] + ' ' + ZOD[z] + '띠, ' + st[2] + ' ' + st[0], size: 22, align: 'center', color: '#475569', gap: 22 },
+        { text: '총운  ' + stars(total), size: 36, bold: true, align: 'center', color: '#b45309', gap: 8 },
+        { text: pickR(r, TOTAL[tier(total)]), size: 26, color: '#0f172a', gap: 22 }];
+      CATS.forEach(c => { const s = 2 + Math.floor(r() * 4); items.push({ text: c[1] + ' ' + c[0] + '  ' + stars(s), size: 27, bold: true, color: '#0369a1', gap: 2 }); items.push({ text: pickR(r, c[2][tier(s)]), size: 24, color: '#334155', gap: 14 }); });
+      const n1 = 1 + Math.floor(r() * 45); let n2 = 1 + Math.floor(r() * 45); if (n2 === n1) n2 = n1 % 45 + 1;
+      items.push({ text: '🍀 행운의 색  ' + pickR(r, LCOL) + '\n🔢 행운의 숫자  ' + Math.min(n1, n2) + ', ' + Math.max(n1, n2) + '\n🎁 행운의 물건  ' + pickR(r, LITEM), size: 24, color: '#166534', gap: 18 });
+      items.push({ text: '🐉 용의 한마디\n' + pickR(r, ADV), size: 26, bold: true, color: '#0c4a6e', gap: 8 });
+      return makeCard(['#f0f9ff', '#bfdbfe'], items, '❄️ 등대의집 겨울왕국 · 재미로 보는 운세예요');
+    }
+    function roleDragon(body) {
+      body.textContent = '';
+      body.appendChild(el('div', 'text-align:center;font-size:13.5px;color:#334155;margin:6px 0 10px;', '생년월일을 고르면 용이 오늘의 운세를 말해 줘요.\n(생년월일은 저장하지 않아요)')).style.whiteSpace = 'pre-line';
+      const cur = new Date(Date.now() + 9 * 3600000).getUTCFullYear();
+      const ys = [], ms = [];
+      for (let y = cur; y >= 1920; y--) ys.push([y, y + '년']);
+      for (let i = 1; i <= 12; i++) ms.push([i, i + '월']);
+      const row = el('div', 'display:flex;gap:6px;');
+      const sy = sel(ys, 1960), sm = sel(ms, 1), sd = sel([], 1);
+      const fillDays = () => {
+        const n = new Date(Number(sy.value), Number(sm.value), 0).getDate(), keep = Number(sd.value) || 1;
+        sd.textContent = '';
+        for (let i = 1; i <= n; i++) { const op = document.createElement('option'); op.value = i; op.textContent = i + '일'; if (i === Math.min(keep, n)) op.selected = true; sd.appendChild(op); }
+      };
+      fillDays(); sy.addEventListener('change', fillDays); sm.addEventListener('change', fillDays);
+      row.appendChild(sy); row.appendChild(sm); row.appendChild(sd);
+      body.appendChild(row);
+      const go = el('button', bstyle + 'display:block;width:100%;margin-top:12px;background:#0ea5e9;color:#fff;font-size:16px;', '🐉 오늘의 운세 보기');
+      go.addEventListener('click', () => {
+        body.textContent = ''; body.appendChild(el('div', 'text-align:center;padding:36px 0;font-size:15px;color:#475569;', '🐉 용이 운세를 읽는 중이에요…'));
+        const y = Number(sy.value), m = Number(sm.value), d = Number(sd.value);
+        setTimeout(() => { let url = ''; try { url = fortuneCard(y, m, d); } catch (e) { }
+          if (!url) { body.textContent = '운세를 만들지 못했어요. 잠시 뒤 다시 해 주세요.'; return; }
+          showImage(body, url, '등대의집_오늘의운세.jpg', () => roleDragon(body), '다른 생일로 보기'); chime([[784, 0.1], [988, 0.1], [1319, 0.3]]); }, 900);
+      });
+      body.appendChild(go);
+    }
+
+    // ================= 🐻‍❄️ 명언 제조기 =================
+    const MOODS = [['😔', '기운이 없어요'], ['😊', '기뻐요'], ['😟', '걱정돼요'], ['🥰', '설레요'], ['🥺', '외로워요'], ['🙏', '고마워요']];
+    const WANTS = [['🚶', '도전하고 싶어요'], ['☕', '푹 쉬고 싶어요'], ['🤝', '사람을 만나고 싶어요'], ['📚', '뭔가 배우고 싶어요'], ['🌿', '건강을 챙기고 싶어요'], ['🎁', '누군가를 돕고 싶어요']];
+    const QA = [['눈 쌓인 길도 한 걸음씩 걸으면 끝이 나요.', '추운 날일수록 곰은 따뜻한 굴에서 힘을 모아요.', '오늘 기운이 없는 건, 내일 더 크게 웃으려는 준비예요.'],
+      ['기쁜 날은 눈송이처럼 가볍게 날아올라요.', '웃음은 눈처럼 나눌수록 소복소복 쌓여요.', '지금 이 기쁨을 곰은 오래오래 기억해 둘게요.'],
+      ['걱정은 눈덩이 같아서 굴릴수록 커지니, 잠시 멈춰 보세요.', '눈보라도 지나가요. 하늘은 늘 그 뒤에 파래요.', '한 번에 다 지려 하지 말고, 오늘 몫만 안아 봐요.'],
+      ['설레는 마음은 첫눈이 오는 날의 숨결 같아요.', '두근거림은 마음이 새 길을 찾았다는 신호예요.', '설렘이 있는 사람은 겨울에도 봄을 걸어요.'],
+      ['혼자인 날에도 눈은 당신 어깨에 살포시 내려앉아요.', '외로운 밤하늘에도 별은 빠짐없이 떠 있어요.', '곰이 곁에 있어요. 오늘은 같이 눈을 맞아요.'],
+      ['고맙다는 말은 겨울을 녹이는 가장 따뜻한 입김이에요.', '감사는 마음의 난로예요. 켜 두면 온종일 따뜻해요.', '받은 마음을 기억하는 사람은 늘 부자예요.']];
+    const QB = [['그러니 오늘, 아주 작은 첫걸음을 내디뎌 봐요.', '용기는 첫 발자국을 남길 때 생겨요.', '처음엔 서툴러도 괜찮아요. 눈길도 처음 걷는 발자국이 길이 돼요.'],
+      ['그러니 오늘은 푹 쉬어도 좋아요. 쉼도 길의 일부예요.', '따뜻한 차 한 잔이면, 하루가 새로 시작돼요.', '쉬어 가는 곰이 겨울을 가장 멀리 가요.'],
+      ['그러니 먼저 손을 내밀어 보세요. 따뜻한 손이 따뜻한 손을 만나요.', '안부 한마디가 겨울 길을 환하게 밝혀요.', '마음이 맞는 사람은 눈 오는 날 더 가까워져요.'],
+      ['그러니 궁금한 것 하나만 오늘 배워 봐요.', '배움은 눈처럼 조금씩 쌓여 어느새 든든한 언덕이 돼요.', '아는 만큼 길이 넓어지고, 모르는 만큼 설렘이 남아요.'],
+      ['그러니 오늘은 몸에게 따뜻한 말을 건네 주세요.', '가벼운 걸음 열 발이 마음을 맑게 해요.', '건강은 겨울을 이기는 가장 큰 눈사람이에요.'],
+      ['그러니 작은 것 하나를 나눠 보세요. 나누면 곰의 겨울도 따뜻해요.', '도움은 눈 위에 남는 발자국처럼 오래 남아요.', '나눈 마음은 눈송이처럼 다시 돌아와 소복이 쌓여요.']];
+    function quoteCard(mi, wi) {
+      const q = QA[mi][Math.floor(Math.random() * 3)] + '\n' + QB[wi][Math.floor(Math.random() * 3)];
+      return makeCard(['#eff6ff', '#c7d2fe'], [
+        { text: '🐻‍❄️ 오늘의 곰 명언', size: 42, bold: true, align: 'center', color: '#1e3a8a', gap: 26 },
+        { text: MOODS[mi][0] + ' ' + MOODS[mi][1] + ' · ' + WANTS[wi][0] + ' ' + WANTS[wi][1], size: 22, align: 'center', color: '#475569', gap: 34 },
+        { text: '“', size: 80, bold: true, align: 'center', color: '#6366f1', gap: -14 },
+        { text: q, size: 34, bold: true, align: 'center', color: '#0f172a', gap: 24 },
+        { text: '— 겨울왕국 북극곰', size: 26, align: 'center', color: '#4338ca', gap: 10 }], '❄️ 등대의집 겨울왕국 · 곰이 만든 명언');
+    }
+    function chips(list, cur, onPick) {
+      const box = el('div', 'display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 10px;');
+      const bs = [];
+      list.forEach((o, i) => {
+        const b = el('button', 'border:0;border-radius:18px;padding:7px 12px;font:700 13.5px sans-serif;cursor:pointer;', o[0] + ' ' + o[1]);
+        const look = () => bs.forEach((x, j) => { x.style.background = j === cur.v ? '#6366f1' : '#fff'; x.style.color = j === cur.v ? '#fff' : '#334155'; });
+        b.addEventListener('click', () => { cur.v = i; look(); onPick(); }); bs.push(b); box.appendChild(b); setTimeout(look, 0);
+      });
+      return box;
+    }
+    function roleBear(body) {
+      body.textContent = '';
+      const a = { v: -1 }, b = { v: -1 };
+      body.appendChild(el('div', 'text-align:center;font-size:13.5px;color:#334155;margin:6px 0 6px;', '오늘 기분과 하고 싶은 일을 고르면\n곰이 나만을 위한 명언을 만들어 줘요.')).style.whiteSpace = 'pre-line';
+      body.appendChild(el('div', 'font-weight:800;font-size:13px;color:#334155;', '오늘 기분은?'));
+      const go = el('button', bstyle + 'display:block;width:100%;margin-top:4px;background:#6366f1;color:#fff;font-size:16px;opacity:.45;', '⛄ 명언 만들기');
+      const upd = () => { go.style.opacity = a.v >= 0 && b.v >= 0 ? '1' : '.45'; };
+      body.appendChild(chips(MOODS, a, upd));
+      body.appendChild(el('div', 'font-weight:800;font-size:13px;color:#334155;', '하고 싶은 일은?'));
+      body.appendChild(chips(WANTS, b, upd));
+      const make = () => {
+        body.textContent = ''; const msg = el('div', 'text-align:center;padding:36px 0;font-size:15px;color:#475569;', '⛄ 눈덩이를 굴려 명언을 만드는 중…'); body.appendChild(msg);
+        let n = 0; const iv = setInterval(() => { n++; msg.textContent = ['⛄', '⛄ ·', '⛄ · ·', '⛄ · · ·'][n % 4] + ' 눈덩이를 굴려 명언을 만드는 중…'; }, 250);
+        setTimeout(() => { clearInterval(iv); let url = ''; try { url = quoteCard(a.v, b.v); } catch (e) { }
+          if (!url) { body.textContent = '명언을 만들지 못했어요. 잠시 뒤 다시 해 주세요.'; return; }
+          showImage(body, url, '등대의집_곰명언.jpg', make, '🔄 다시 만들기'); thud(ST[2], 2); chime([[523, 0.1], [784, 0.1], [1047, 0.3]]); }, 1300);
+      };
+      go.addEventListener('click', () => { if (a.v >= 0 && b.v >= 0) make(); else toast('🐻‍❄️ 기분과 하고 싶은 일을 하나씩 골라 주세요.'); });
+      body.appendChild(go);
+    }
+
+    // ================= 🧚 소원 눈송이 =================
+    const WISH = [['🌿', '건강', ['눈송이 하나마다 건강을 담아 보내요. 올겨울 감기 없이 포근하길.', '몸도 마음도 가벼워지는 한 해가 되길 빌어요.', '아침마다 개운하게 눈 뜨는 나날이 이어지길 바라요.']],
+      ['🏠', '가족', ['가족 모두의 집 안에 따뜻한 불빛이 오래오래 켜져 있기를.', '함께 먹는 따뜻한 밥상이 늘 웃음으로 가득하길 빌어요.', '멀리 있어도 마음은 눈송이처럼 가족에게 닿기를.']],
+      ['🤝', '친구', ['좋은 친구와 나누는 웃음이 올겨울 가장 큰 선물이 되기를.', '보고 싶은 얼굴에게 반가운 소식이 닿기를 빌어요.', '곁에 있는 사람이 오늘도 든든한 친구가 되어 주기를.']],
+      ['💼', '일', ['하는 일마다 눈이 쌓이듯 보람이 차곡차곡 쌓이기를.', '어려운 일도 눈 녹듯 풀리고 좋은 사람이 함께하기를.', '수고한 만큼 따뜻한 인정이 돌아오기를 빌어요.']],
+      ['💗', '마음', ['걱정은 눈처럼 녹고, 평온이 마음 가득 내려앉기를.', '오늘 하루 마음에 작은 별 하나가 뜨기를 바라요.', '스스로에게 “잘하고 있어”라고 말해 주는 날이 되기를.']]];
+    function wishCard(i) {
+      const w = WISH[i];
+      return makeCard(['#fdf4ff', '#e0e7ff'], [
+        { text: '🧚 소원 눈송이', size: 42, bold: true, align: 'center', color: '#6d28d9', gap: 22 },
+        { text: '❄️', size: 90, align: 'center', gap: 16 },
+        { text: w[0] + ' ' + w[1] + ' 소원', size: 32, bold: true, align: 'center', color: '#0f172a', gap: 24 },
+        { text: w[2][Math.floor(Math.random() * 3)], size: 32, bold: true, align: 'center', color: '#1e293b', gap: 22 },
+        { text: '— 눈의 요정이 눈송이에 담아 보냈어요', size: 22, align: 'center', color: '#6d28d9', gap: 10 }], '❄️ 등대의집 겨울왕국 · 소원 눈송이');
+    }
+    function roleFairy(body, s) {
+      body.textContent = '';
+      body.appendChild(el('div', 'text-align:center;font-size:13.5px;color:#334155;margin:6px 0 10px;', '소원을 하나 고르면 요정이 눈송이에 담아\n축복의 말과 함께 하늘로 올려 보내요.')).style.whiteSpace = 'pre-line';
+      const grid = el('div', 'display:flex;flex-wrap:wrap;gap:8px;justify-content:center;');
+      WISH.forEach((w, i) => {
+        const b = el('button', 'border:0;border-radius:16px;padding:12px 16px;font:800 15px sans-serif;cursor:pointer;background:#fff;color:#6d28d9;box-shadow:0 3px 10px rgba(109,40,217,.18);', w[0] + ' ' + w[1]);
+        b.addEventListener('click', () => {
+          fx.push({ kind: 's', s: s, t0: performance.now() }); share({ tourFx: s.id + '|s', tourAt: Date.now() });
+          chime([[1319, 0.1], [1568, 0.1], [2093, 0.3]]);
+          let url = ''; try { url = wishCard(i); } catch (e) { }
+          if (!url) { toast('🧚 카드를 만들지 못했어요. 다시 해 주세요.'); return; }
+          showImage(body, url, '등대의집_소원눈송이.jpg', () => roleFairy(body, s), '🔄 다른 소원 빌기');
+        });
+        grid.appendChild(b);
+      });
+      body.appendChild(grid);
+    }
+
+    // ================= 🗼 오늘의 미션 =================
+    const MKEY = 'lh_winter_mission';
+    const MPOOL = [{ k: 'fish', n: 2, t: '🎣 물고기 2마리 낚기' }, { k: 'snowman', n: 1, t: '⛄ 눈사람 1개 만들기' }, { k: 'sled', n: 1, t: '🛷 눈썰매 한 번 끝까지 타기' },
+      { k: 'curl', n: 2, t: '🥌 컬링 스톤 2번 던지기' }, { k: 'snow', n: 3, t: '❄️ 눈덩이로 주민·친구 3번 맞히기' }, { k: 'wake', n: 2, t: '🏅 조각상 2번 깨우기' }];
+    function mState() { const d = todayKst(); let v = null; try { v = JSON.parse(localStorage.getItem(MKEY) || 'null'); } catch (e) { } return (v && v.d === d && v.p) ? v : { d: d, p: {}, got: false }; }
+    function mToday() { const r = rng(todayKst() * 13 + 5), a = MPOOL.slice(); for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); const t = a[i]; a[i] = a[j]; a[j] = t; } return a.slice(0, 3); }
+    const mDone = (v, list) => list.filter(m => (v.p[m.k] || 0) >= m.n).length;
+    function mission(key) {
+      if (!isWinterFloor()) return;
+      const list = mToday(), m = list.find(x => x.k === key);
+      if (!m) return;
+      const v = mState(), had = v.p[key] || 0;
+      if (had >= m.n) return;
+      v.p[key] = had + 1;
+      const done = mDone(v, list);
+      if (v.p[key] >= m.n) toast('🗼 미션 완료! ' + m.t + ' (' + done + '/3)'); else toast('🗼 미션 진행: ' + m.t + ' ' + v.p[key] + '/' + m.n);
+      if (done === 3 && !v.got) { v.got = true; setTimeout(() => popBadge('🗼', '오늘의 등대지기!', '오늘의 미션 3개를 모두 마쳤어요'), 1200); }
+      try { localStorage.setItem(MKEY, JSON.stringify(v)); } catch (e) { }
+      mc.t = 0;
+    }
+    function roleTower(body) {
+      body.textContent = '';
+      const list = mToday(), v = mState(), done = mDone(v, list);
+      body.appendChild(el('div', 'text-align:center;font-size:13.5px;color:#334155;margin:6px 0 10px;', '등대 불빛이 오늘의 미션 3개를 알려 줘요.\n하나 마칠 때마다 등대가 더 환해져요.')).style.whiteSpace = 'pre-line';
+      list.forEach(m => {
+        const p = Math.min(m.n, v.p[m.k] || 0), ok = p >= m.n;
+        const row = el('div', 'display:flex;align-items:center;gap:8px;padding:9px 11px;margin:6px 0;border-radius:12px;background:' + (ok ? '#dcfce7' : '#fff') + ';');
+        row.appendChild(el('span', 'font-size:20px;flex:none;', ok ? '✅' : '⬜'));
+        row.appendChild(el('span', 'flex:1;min-width:0;font-weight:700;', m.t));
+        row.appendChild(el('span', 'flex:none;font-size:13px;font-weight:800;color:' + (ok ? '#15803d' : '#0369a1') + ';', p + '/' + m.n));
+        body.appendChild(row);
+      });
+      body.appendChild(el('div', 'text-align:center;font-weight:900;font-size:15px;margin-top:8px;color:' + (done === 3 ? '#b45309' : '#334155') + ';', done === 3 ? '🗼 오늘의 등대지기 완성! 오늘도 수고했어요' : '🗼 ' + done + '/3 완료 · 겨울왕국을 돌아다니며 채워 보세요'));
+      body.appendChild(el('div', 'text-align:center;font-size:12px;color:#64748b;margin-top:6px;', '미션은 매일 바뀌어요 · 기록은 이 기기에 저장돼요'));
+    }
+
+    // ================= 역할 카드(창) =================
+    let roleEl = null;
+    function closeRole() { if (roleEl) { roleEl.remove(); roleEl = null; } }
+    function openRole(s, flash) {
+      closeRole(); closeCard();
+      const wrap = document.getElementById('world-container') || document.body;
+      const bg = el('div', 'position:absolute;inset:0;z-index:74;background:rgba(2,6,23,.45);display:flex;align-items:center;justify-content:center;');
+      const box = el('div', 'width:min(94vw,440px);max-height:92vh;overflow:auto;padding:16px;border-radius:20px;background:linear-gradient(160deg,#f8fdff,#dbeafe);color:#0f172a;font:600 14px/1.5 sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.45);');
+      box.appendChild(el('div', 'font-size:19px;font-weight:900;text-align:center;', s.emo + ' ' + s.name + ' · ' + ROLE_TITLE[s.id]));
+      if (flash) box.appendChild(el('div', 'text-align:center;font-size:13px;color:#b45309;font-weight:800;', flash));
+      const body = el('div', ''); box.appendChild(body);
+      ({ dragon: roleDragon, fairy: roleFairy, bear: roleBear, tower: roleTower })[s.id](body, s);
+      const v = load(), n = count(v);
+      box.appendChild(stampRow(v));
+      box.appendChild(el('div', 'text-align:center;font-size:12.5px;color:' + (v.done ? '#b45309' : '#475569') + ';font-weight:800;', v.done ? '🏅 겨울왕국 탐험가 배지 획득!' : '스탬프 ' + n + '/' + ST.length));
+      const row = el('div', 'display:flex;gap:8px;margin-top:10px;');
+      const ph = el('button', bstyle + 'background:#0ea5e9;color:#fff;', '📸 기념사진 찍기'); ph.addEventListener('click', () => photo(s));
+      const cl = el('button', bstyle + 'background:#e2e8f0;color:#334155;flex:0 0 76px;', '닫기'); cl.addEventListener('click', closeRole);
+      row.appendChild(ph); row.appendChild(cl); box.appendChild(row);
+      bg.appendChild(box);
+      ['pointerdown', 'touchstart', 'click', 'keydown', 'keyup'].forEach(ev => bg.addEventListener(ev, e => e.stopPropagation()));
+      bg.addEventListener('click', e => { if (e.target === bg) closeRole(); });
+      wrap.appendChild(bg); roleEl = bg;
+    }
+    // 미션이 쌓인 만큼 등대 꼭대기가 더 환해진다(내 화면)
+    const mc = { t: 0, n: 0 };
+    function drawTowerLight(now) {
+      if (now - mc.t > 1000) { mc.t = now; mc.n = mDone(mState(), mToday()); }
+      if (mc.n <= 0) return;
+      const s = ST[3], kk = k(), x = s.top[0] * kk, y = s.top[1] * kk, R0 = (50 + mc.n * 28) * kk;
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const gr = ctx.createRadialGradient(x, y, 0, x, y, R0);
+      gr.addColorStop(0, 'rgba(254,240,138,' + (0.28 + 0.12 * mc.n) * (0.85 + 0.15 * Math.sin(now / 400)) + ')'); gr.addColorStop(1, 'rgba(254,240,138,0)');
+      ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y, R0, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // 소원 눈송이: 요정 손끝에서 떠오르는 눈송이
+    function drawFlakes(e, now) {
+      const s = e.s, kk = k(), t = (now - e.t0) / 4000;
+      ctx.save(); ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      for (let i = 0; i < 12; i++) {
+        const tt = t - i * 0.04; if (tt < 0 || tt > 1) continue;
+        ctx.globalAlpha = Math.min(1, (1 - tt) * 1.6);
+        ctx.font = Math.round((16 + (i % 3) * 6) * kk) + 'px sans-serif';
+        ctx.fillText('❄️', (s.hand[0] + (i - 6) * 9 + Math.sin(tt * 7 + i) * 34) * kk, (s.hand[1] - 20 - tt * 300) * kk);
+      }
+      ctx.restore();
     }
 
     // ---------- 눈덩이로 깨우기 ----------
@@ -8097,7 +8412,7 @@
         card.appendChild(el('div', 'font-size:13.5px;color:#334155;margin-top:4px;', s.story));
       } else {
         card.appendChild(el('div', 'font-size:17px;font-weight:900;', '🏅 겨울왕국 스탬프 투어'));
-        card.appendChild(el('div', 'font-size:13px;color:#475569;', '광장의 얼음 조각상에 눈덩이(S키)를 연속 5번 맞히거나 F키를 누르면 조각상이 깨어나고 스탬프를 받아요.'));
+        card.appendChild(el('div', 'font-size:13px;color:#475569;', '광장의 얼음 조각상에 눈덩이(S키)를 연속 5번 맞히면 조각상이 깨어나 역할을 보여 줘요. 용=오늘의 운세 · 요정=소원 눈송이 · 북극곰=명언 제조기 · 등대=오늘의 미션'));
       }
       card.appendChild(stampRow(v));
       card.appendChild(el('div', 'text-align:center;font-size:12.5px;color:' + (v.done ? '#b45309' : '#475569') + ';font-weight:800;',
@@ -8238,6 +8553,7 @@
         const [sid, kind] = String(p.tourFx || '').split('|'), s = ST.find(x => x.id === sid);
         if (!s) return;
         if (kind === 'w') wake(s, false);
+        else if (kind === 's') fx.push({ kind: 's', s: s, t0: performance.now() });
         else if (kind === 'p') {
           const x = (p.renderX !== undefined ? p.renderX : p.x) + 32, y = (p.renderY !== undefined ? p.renderY : p.y) + 90;
           fx.push({ kind: 'p', x: x, y: y, t0: performance.now() });
@@ -8247,11 +8563,11 @@
 
     function update() {
       if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
-      if (!isWinterFloor()) { closeCard(); fx = []; combo = {}; return; }
+      if (!isWinterFloor()) { closeCard(); closeRole(); fx = []; combo = {}; return; }
       watchOthers();
       if (card && cardFor && near() !== cardFor) closeCard(); // 멀어지면 카드 닫기
       const now = performance.now();
-      fx = fx.filter(e => now - e.t0 < (e.kind === 'p' || e.kind === 'h' ? 700 : FX_SEC * 1000));
+      fx = fx.filter(e => now - e.t0 < (e.kind === 'p' || e.kind === 'h' ? 700 : e.kind === 's' ? 4300 : FX_SEC * 1000));
     }
 
     // ---------- 그리기(캐릭터 위) ----------
@@ -8347,8 +8663,10 @@
     function draw() {
       if (!isWinterFloor() || !state.currentMapImg) return;
       const now = performance.now();
+      try { drawTowerLight(now); } catch (e) { }
       ST.forEach(s => { const c = combo[s.id]; if (c) drawCombo(s, c, now); });
       fx.forEach(e => {
+        if (e.kind === 's') { try { drawFlakes(e, now); } catch (err) { } return; }
         if (e.kind === 'h') { try { drawHit(e, now); } catch (err) { } return; }
         if (e.kind === 'w') { try { drawWake(e, now); } catch (err) { } return; }
         const t = (now - e.t0) / 700, r = 30 + t * 90; // 사진 플래시
@@ -8362,7 +8680,7 @@
       });
       const s = near();
       if (s && !card) { // 안내
-        const h = foot(), v = load(), txt = '❄️ 눈덩이(S) 5번 맞히거나 F키: ' + s.name + ' 깨우기' + (v.s[s.id] ? '' : ' · 스탬프');
+        const h = foot(), v = load(), txt = '❄️ 눈덩이(S)를 5번 맞혀 보세요 · ' + s.name + ' ' + ROLE_TITLE[s.id];
         ctx.save(); ctx.font = 'bold 14px sans-serif'; ctx.textAlign = 'center';
         const w = ctx.measureText(txt).width + 18, y = h.y - 150 + Math.sin(now / 330) * 2;
         ctx.fillStyle = 'rgba(15,23,42,.72)'; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(h.x - w / 2, y - 15, w, 26, 13); else ctx.rect(h.x - w / 2, y - 15, w, 26); ctx.fill();
@@ -8371,15 +8689,15 @@
     }
 
     function mount(addBtn) {
-      btnEl = addBtn('🏅', '겨울왕국 스탬프 투어 (얼음 조각상 광장에서 눈덩이 5번 맞히기 또는 F키) · 📸 기념사진', () => {
+      btnEl = addBtn('🏅', '겨울왕국 스탬프 투어 (얼음 조각상 광장에서 눈덩이 5번 맞히기) · 📸 기념사진', () => {
         if (card) { closeCard(); return; }
-        if (!interact()) showCard(null, '');
+        showCard(null, '');
       });
       btnEl.style.display = 'none';
     }
 
     return {
-      update: update, draw: draw, interact: interact, mount: mount, snowHit: snowHit, statues: statues, hitPoint: hitPoint, _combo: () => combo, _near: () => { const s = near(); return s && s.id; }, _stamps: load,
+      update: update, draw: draw, interact: interact, mount: mount, snowHit: snowHit, mission: mission, _role: id => openRole(ST.find(s => s.id === id), ''), _mtoday: () => mToday().map(m => m.k), _fortune: fortuneCard, _zod: (y, m, d) => ZOD[zodiacOf(y, m, d)] + '|' + STAR[starIdx(m, d)][0], statues: statues, hitPoint: hitPoint, _combo: () => combo, _near: () => { const s = near(); return s && s.id; }, _stamps: load,
       _reset: () => { try { localStorage.removeItem(KEY); } catch (e) { } }, _st: ST, _photo: id => photo(ST.find(s => s.id === id)), _wake: id => wake(ST.find(s => s.id === id), true)
     };
   })();
@@ -8585,6 +8903,7 @@
         save(Object.assign({}, o, { x: b.x, y: b.y }));
         closeDeco(); me = null; if (ui) ui.box.style.display = 'none';
         toast('⛄ 눈사람 완성! 오늘 밤 12시까지 모두에게 보여요.');
+        try { TOUR.mission('snowman'); } catch (e) { } // [오늘의 미션]
         try { FISH.fireworks(1.4); } catch (e) { }
       });
       back.addEventListener('click', () => closeDeco());
