@@ -7964,6 +7964,69 @@
     function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
     function load() { let v = null; try { v = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { } return v && typeof v === 'object' ? v : { best: 0, plays: 0 }; }
 
+    // ---------- 오늘의 죽림고수 순위판 ----------
+    // RTDB bambooBoard/{KST 날짜}/{익명 uid} = { name, best, combo, cuts, count, at } — 자기 줄만 쓸 수 있고 매일 밤 12시에 새 날짜로 시작.
+    // 연결이 없으면(로그인 전·오프라인) 내 화면에만 기록한다.
+    let tried = false, skew = 0, board = {}, boardDay = '', boardRef = null, boardT = 0;
+    const myUid = () => { try { const u = firebase.auth().currentUser; return u ? u.uid : ''; } catch (e) { return ''; } };
+    const boardId = () => myUid() || 'local';
+    const kstDay = () => { const d = new Date(Date.now() + skew + 9 * 3600000); return d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0'); };
+    const clip = (t, n) => (t.length > n ? t.slice(0, n) + '…' : t);
+    function listen() {
+      tried = true;
+      try {
+        if (typeof db === 'undefined' || !db || !firebase.auth || !firebase.auth().currentUser) { tried = false; return; }
+        db.ref('.info/serverTimeOffset').on('value', sn => { skew = Number(sn.val()) || 0; });
+      } catch (e) { }
+    }
+    function watchBoard() {
+      const d = kstDay();
+      if (!tried || d === boardDay || typeof db === 'undefined' || !db) return;
+      try { if (boardRef) boardRef.off(); } catch (e) { }
+      boardDay = d; board = {};
+      try { boardRef = db.ref('bambooBoard/' + d); boardRef.on('value', sn => { board = sn.val() || {}; }, () => { }); } catch (e) { }
+    }
+    function rows() { // 점수 높은 순(같으면 먼저 낸 순)
+      const uid = boardId();
+      return Object.keys(board || {}).map(id => { const r = board[id] || {}; return { me: id === uid, name: String(r.name || '손님').slice(0, 40), best: Number(r.best) || 0, combo: Number(r.combo) || 0, cuts: Number(r.cuts) || 0, count: Number(r.count) || 0, at: Number(r.at) || 0 }; })
+        .filter(r => r.best > 0).sort((a, b) => b.best - a.best || a.at - b.at);
+    }
+    function postBoard(gm) {
+      const uid = boardId(), d = kstDay();
+      const mine = (boardDay === d && board[uid]) || {};
+      const prev = Number(mine.best) || 0, better = gm.score > prev;
+      const row = { name: String(state.avatar.name || '손님').slice(0, 40), best: better ? gm.score : prev, combo: better ? gm.bestCombo : (Number(mine.combo) || 0), cuts: better ? gm.cuts : (Number(mine.cuts) || 0), count: (Number(mine.count) || 0) + 1 };
+      if (boardDay !== d) { boardDay = d; board = {}; }
+      board[uid] = Object.assign({}, row, { at: Date.now() });
+      if (!myUid() || typeof db === 'undefined' || !db) return;
+      try { db.ref('bambooBoard/' + d + '/' + uid).set(Object.assign({}, row, { at: firebase.database.ServerValue.TIMESTAMP })).catch(() => { }); } catch (e) { }
+    }
+    function openBoard() {
+      watchBoard();
+      const wrap = document.getElementById('world-container') || document.body;
+      const bg = el('div', 'position:absolute;inset:0;z-index:75;background:rgba(2,6,23,.6);display:flex;align-items:center;justify-content:center;');
+      const box = el('div', 'width:min(92vw,400px);max-height:84vh;overflow:auto;padding:18px;border-radius:20px;background:linear-gradient(160deg,#f0fdf4,#d1fae5);color:#052e16;font:600 14px/1.4 "Noto Sans KR",sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.5);');
+      box.appendChild(el('div', 'font-size:19px;font-weight:900;margin-bottom:2px;', '🎋 오늘의 죽림고수'));
+      box.appendChild(el('div', 'font-size:13px;color:#166534;margin-bottom:12px;', '60초 베기 최고 점수 · 매일 밤 12시에 새로 시작해요'));
+      const list = rows().slice(0, 10);
+      if (!list.length) box.appendChild(el('div', 'font-size:13px;color:#15803d;padding:8px;background:#fff;border-radius:12px;', '아직 기록이 없어요. 첫 주인공이 되어 보세요!'));
+      list.forEach((r, i) => {
+        const line = el('div', 'display:flex;gap:8px;align-items:center;padding:7px 10px;margin:4px 0;border-radius:10px;background:' + (r.me ? '#bbf7d0' : '#fff') + ';');
+        line.appendChild(el('span', 'width:28px;flex:none;font-weight:800;', ['🥇', '🥈', '🥉'][i] || (i + 1) + '.'));
+        line.appendChild(el('span', 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700;', r.name + (r.me ? ' (나)' : '')));
+        line.appendChild(el('span', 'flex:none;font-size:13px;color:#047857;font-weight:800;', r.best + '점'));
+        line.appendChild(el('span', 'flex:none;font-size:12px;color:#64748b;', rankOf(r.best).e + ' 🔥' + r.combo));
+        box.appendChild(line);
+      });
+      const close = el('button', 'margin-top:14px;width:100%;border:0;border-radius:12px;padding:10px;font:800 15px sans-serif;background:#10b981;color:#fff;cursor:pointer;', '닫기');
+      box.appendChild(close);
+      bg.appendChild(box);
+      close.addEventListener('click', () => bg.remove());
+      bg.addEventListener('click', e => { if (e.target === bg) bg.remove(); });
+      ['pointerdown', 'touchstart'].forEach(ev => bg.addEventListener(ev, e => e.stopPropagation()));
+      wrap.appendChild(bg);
+    }
+
     // 같은 숲이 매번 같은 모양이 되도록 고정 난수를 쓴다
     const rng = seed => () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
     const STALKS = (() => {
@@ -8031,22 +8094,28 @@
       return Math.hypot(fx - SIGN.x * kk, (fy - SIGN.y * kk) * 1.3) < 150 * kk + 20;
     }
     function drawSign() {
-      const kk = k(), bx = SIGN.x * kk, by = SIGN.y * kk, w = 184, h = 116, x0 = bx - w / 2, y0 = by - 44 - h;
+      const kk = k(), bx = SIGN.x * kk, by = SIGN.y * kk, w = 196, h = 150, x0 = bx - w / 2, y0 = by - 44 - h;
       ctx.save();
       ctx.fillStyle = 'rgba(30,41,59,.2)'; ctx.beginPath(); ctx.ellipse(bx, by, w * 0.42, 8, 0, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#6b4423'; ctx.fillRect(x0 + 22, y0 + h - 6, 10, 50); ctx.fillRect(x0 + w - 32, y0 + h - 6, 10, 50);
+      ctx.fillStyle = '#6b4423'; ctx.fillRect(x0 + 24, y0 + h - 6, 10, 50); ctx.fillRect(x0 + w - 34, y0 + h - 6, 10, 50);
       const g = ctx.createLinearGradient(0, y0, 0, y0 + h); g.addColorStop(0, '#a86b3c'); g.addColorStop(1, '#7c4a26');
       ctx.fillStyle = g; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x0, y0, w, h, 10); else ctx.rect(x0, y0, w, h); ctx.fill();
       ctx.strokeStyle = '#4a2c14'; ctx.lineWidth = 3; ctx.stroke();
       ctx.fillStyle = '#f8fbff'; ctx.beginPath(); ctx.ellipse(bx, y0 + 1, w / 2 + 3, 7, 0, Math.PI, 0); ctx.fill();
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillStyle = '#bbf7d0'; ctx.font = '800 15px "Noto Sans KR",sans-serif'; ctx.fillText('🎋 죽림 수련장', bx, y0 + 21);
-      ctx.fillStyle = '#fff7ed'; ctx.font = '700 12.5px "Noto Sans KR",sans-serif';
-      ctx.fillText('60초 대나무 베기', bx, y0 + 49);
-      const b = load().best;
-      ctx.fillText(b ? '내 최고 ' + b + '점 · ' + rankOf(b).n : '아직 기록이 없어요', bx, y0 + 70);
-      ctx.font = '600 10.5px "Noto Sans KR",sans-serif'; ctx.fillStyle = 'rgba(255,247,237,.8)';
-      ctx.fillText(nearSign() ? 'F키(F버튼)로 시작' : '가까이 오면 시작할 수 있어요', bx, y0 + h - 12);
+      ctx.fillStyle = '#bbf7d0'; ctx.font = '800 15px "Noto Sans KR",sans-serif'; ctx.fillText('🎋 죽림 수련장', bx, y0 + 20);
+      ctx.fillStyle = '#fde68a'; ctx.font = '700 12px "Noto Sans KR",sans-serif'; ctx.fillText('오늘의 죽림고수', bx, y0 + 41);
+      const top = rows().slice(0, 3);
+      ctx.fillStyle = '#fff7ed'; ctx.font = '700 12px "Noto Sans KR",sans-serif';
+      if (!top.length) { ctx.fillText('아직 기록이 없어요', bx, y0 + 66); ctx.fillText('첫 주인공이 되어 보세요!', bx, y0 + 85); }
+      ctx.textAlign = 'left';
+      top.forEach((r, i) => ctx.fillText(['🥇', '🥈', '🥉'][i] + ' ' + clip(r.name, 6) + ' · ' + r.best + '점', x0 + 14, y0 + 63 + i * 20));
+      ctx.textAlign = 'center';
+      const mine = load().best;
+      ctx.font = '600 10.5px "Noto Sans KR",sans-serif'; ctx.fillStyle = '#bbf7d0';
+      ctx.fillText(mine ? '내 최고 ' + mine + '점 · ' + rankOf(mine).n : '60초 대나무 베기', bx, y0 + h - 27);
+      ctx.fillStyle = 'rgba(255,247,237,.8)';
+      ctx.fillText(nearSign() ? 'F키(F버튼)로 시작' : '가까이 오면 시작할 수 있어요', bx, y0 + h - 11);
       ctx.restore();
     }
     // 캐릭터보다 먼저: 대나무 숲과 표지판(숲 자리는 걸어 들어갈 수 없으므로 앞뒤 가림이 필요 없다)
@@ -8290,7 +8359,9 @@
       const start = el('button', 'flex:1;border:0;border-radius:12px;padding:12px;font:800 16px sans-serif;background:#4ade80;color:#052e16;cursor:pointer;touch-action:manipulation;', '▶ 시작');
       const quit = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 14px;font:800 14px sans-serif;background:rgba(248,113,113,.4);color:#fff;cursor:pointer;touch-action:manipulation;', '✕ 그만하기');
       row.appendChild(start); { const vb = vibBtn(); if (vb) row.appendChild(vb); } row.appendChild(quit);
-      intro.appendChild(rec); intro.appendChild(row);
+      const boardBtn = el('button', 'border:0;border-radius:12px;padding:9px;font:800 14px sans-serif;background:rgba(253,224,71,.16);color:#fde68a;cursor:pointer;touch-action:manipulation;', '🏆 오늘의 죽림고수 순위 보기');
+      boardBtn.addEventListener('click', () => openBoard());
+      intro.appendChild(rec); intro.appendChild(boardBtn); intro.appendChild(row);
       // (2) 놀이 화면
       const game = el('div', 'display:none;flex-direction:column;gap:7px;');
       const hud = el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:900;font-size:15px;');
@@ -8321,12 +8392,15 @@
       const rRank = el('div', 'font-size:30px;font-weight:900;text-align:center;color:#fff;line-height:1.2;', '');
       const rScore = el('div', 'font-size:42px;font-weight:900;text-align:center;color:#fde047;line-height:1.1;', '0점');
       const rNote = el('div', 'text-align:center;font-size:14px;color:#fde68a;min-height:20px;', '');
+      const rToday = el('div', 'text-align:center;font-size:15px;font-weight:800;color:#bbf7d0;min-height:20px;', '');
       const rStats = el('div', 'display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13.5px;color:#e2e8f0;background:rgba(255,255,255,.07);border-radius:12px;padding:10px 12px;');
       const rRow = el('div', 'display:flex;gap:8px;');
       const again = el('button', 'flex:1;border:0;border-radius:12px;padding:12px;font:800 16px sans-serif;background:#4ade80;color:#052e16;cursor:pointer;touch-action:manipulation;', '🔁 다시 하기');
       const close = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 14px;font:800 14px sans-serif;background:rgba(255,255,255,.16);color:#fff;cursor:pointer;touch-action:manipulation;', '닫기');
-      rRow.appendChild(again); { const vb2 = vibBtn(); if (vb2) rRow.appendChild(vb2); } rRow.appendChild(close);
-      result.appendChild(rTitle); result.appendChild(rRank); result.appendChild(rScore); result.appendChild(rNote); result.appendChild(rStats); result.appendChild(rRow);
+      const rBoard = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 10px;font:800 13px sans-serif;background:rgba(253,224,71,.18);color:#fde68a;cursor:pointer;touch-action:manipulation;', '🏆 순위');
+      rBoard.addEventListener('click', () => openBoard());
+      rRow.appendChild(again); rRow.appendChild(rBoard); { const vb2 = vibBtn(); if (vb2) rRow.appendChild(vb2); } rRow.appendChild(close);
+      result.appendChild(rTitle); result.appendChild(rRank); result.appendChild(rScore); result.appendChild(rNote); result.appendChild(rToday); result.appendChild(rStats); result.appendChild(rRow);
       box.appendChild(intro); box.appendChild(game); box.appendChild(result);
       ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
       quit.addEventListener('click', () => end(true));
@@ -8336,7 +8410,7 @@
       again.addEventListener('click', () => startGame());
       wrap.appendChild(box);
       ui = { box: box, intro: intro, game: game, result: result, rec: rec, timeEl: timeEl, comboEl: comboEl, scoreEl: scoreEl, barIn: barIn, cv: cv, cx: cv.getContext('2d'), dpr: dpr,
-        rRank: rRank, rScore: rScore, rNote: rNote, rStats: rStats, hud: { t: '', c: '', s: '' } };
+        rRank: rRank, rScore: rScore, rNote: rNote, rToday: rToday, rStats: rStats, hud: { t: '', c: '', s: '' } };
       return ui;
     }
     function begin() {
@@ -8365,6 +8439,9 @@
       try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { }
       const acc = g.cuts + g.miss ? Math.round(g.cuts / (g.cuts + g.miss) * 100) : 0;
       const rk = rankOf(g.score), nx = nextRank(g.score), up = isNew && rk.min > rankOf(prevBest).min;
+      if (g.score > 0) postBoard(g); // [순위판] 오늘의 내 최고 점수를 올린다(점수가 높을 때만 갱신, 판 수는 늘어남)
+      const list = rows(), myRk = list.findIndex(r => r.me) + 1;
+      ui.rToday.textContent = myRk ? '🏆 오늘의 죽림고수 ' + myRk + '위' + (list.length > 1 ? ' (' + list.length + '명 중)' : '') : '';
       ui.rRank.textContent = rk.e + ' ' + rk.n;
       ui.rScore.textContent = g.score + '점';
       ui.rNote.textContent = (isNew ? '🎉 새 기록이에요!' : '🏆 내 최고 기록 ' + v.best + '점') + (up ? '  ·  등급 UP!' : '') + (nx ? '  ·  다음 등급 ' + nx.e + nx.n + '까지 ' + (nx.min - g.score) + '점' : '  ·  최고 등급이에요!');
@@ -8374,7 +8451,7 @@
       setView('result');
       ui.rRank.style.animation = 'none'; void ui.rRank.offsetWidth; ui.rRank.style.animation = 'bbPop .7s cubic-bezier(.2,1.4,.4,1) both';
       // 끝 연출: 새 기록이거나 고수 이상이면 폭죽, 소리·진동은 결과에 맞게
-      if (isNew || rk.min >= 250) { try { FISH.fireworks(rk.min >= 400 ? 3.4 : 2.2); } catch (e) { } }
+      if (isNew || rk.min >= 250 || (myRk === 1 && list.length > 1)) { try { FISH.fireworks(rk.min >= 400 || myRk === 1 ? 3.4 : 2.2); } catch (e) { } }
       beep(isNew ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.12], [1319, 0.12], [1568, 0.34]] : rk.min >= 140 ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.3]] : [[392, 0.12], [494, 0.2]]);
       buzz(isNew ? [60, 50, 60, 50, 60, 50, 250] : [120]);
     }
@@ -8407,6 +8484,7 @@
     }
     function update(dt) {
       if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      if (isWinterFloor()) { if (!tried) listen(); boardT -= dt; if (boardT <= 0) { boardT = 3; watchBoard(); } } // 순위판 읽기(겨울왕국에 있을 때만)
       if (!me) return;
       if (!isWinterFloor() || (typeof PORTAL !== 'undefined' && PORTAL.busy())) { end(true); return; }
       if (me.phase === 'count') {
@@ -8456,7 +8534,7 @@
     return {
       update: update, drawUnder: drawUnder, interact: interact, mount: mount, patchMask: patchMask, busy: () => !!me,
       _me: () => me && { phase: me.phase }, _sign: SIGN, _grove: GROVE, _near: nearSign, _open: begin, _close: () => end(true),
-      _start: startGame, _press: press, _setDur: d => { DURATION = d; }, _spawn: (lane, type, y) => { objs.push({ id: nextId++, lane: lane, y: y === undefined ? BL - 120 : y, type: type || 'bamboo', snow: false, cut: false }); }, _hold: v => { spawnT = v ? 9999 : 0.3; }, _rank: sc => rankOf(sc), _ranks: RANKS, _objs: () => objs.map(o => ({ lane: o.lane, dy: o.y - BL, type: o.type, cut: o.cut })),
+      _start: startGame, _press: press, _setDur: d => { DURATION = d; }, _spawn: (lane, type, y) => { objs.push({ id: nextId++, lane: lane, y: y === undefined ? BL - 120 : y, type: type || 'bamboo', snow: false, cut: false }); }, _hold: v => { spawnT = v ? 9999 : 0.3; }, _rank: sc => rankOf(sc), _ranks: RANKS, _board: b => { board = b; boardDay = kstDay(); }, _rows: rows, _openBoard: openBoard, _day: kstDay, _objs: () => objs.map(o => ({ lane: o.lane, dy: o.y - BL, type: o.type, cut: o.cut })),
       _g: () => g && { t: g.t, score: g.score, combo: g.combo, bestCombo: g.bestCombo, cuts: g.cuts, miss: g.miss, perfect: g.perfect, swing: g.swing, ice: g.ice }
     };
   })();
