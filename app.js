@@ -1190,6 +1190,7 @@
       const alpha = d[i + 3], br = (d[i] + d[i + 1] + d[i + 2]) / 3;
       state.collisionMask[i / 4] = (alpha > 50 && br < 150) ? 1 : 0;
     }
+    try { BAMBOO.patchMask(state.collisionMask, w, h); } catch (e) { } // [죽림 수련장] 겨울왕국 대나무 숲 자리는 걸어 들어갈 수 없다
   }
 
   function isColliding(x, y) {
@@ -3211,6 +3212,7 @@
     if (CURL.interact()) return; // [컬링] 던지는 자리면 시작·던지기
     if (TOUR.interact()) return; // [조각상 스탬프 투어]
     if (SLED.interact()) return; // [튜브 눈썰매]
+    if (BAMBOO.interact()) return; // [죽림 수련장] 눈사람 만들기보다 먼저
     if (FISH.interact()) return; // [얼음낚시] 얼음 구멍 근처면 낚시 시작·챔질
     if (SMAN.interact()) return; // [눈사람] 굴리기 단계·멋져요·만들기 시작
     // [신규] AI봇 또는 AI봇2 근접 시 F키 → AI 챗봇 모달 실행
@@ -3741,7 +3743,7 @@
     checkObjectInteraction();
 
     // [중요] 대화 중이거나 불에 타는 중에는 아바타 이동 차단
-    if (!state.isChatting && !av.isDissolving && !FISH.busy() && !CURL.busy() && !SLED.busy()) { // [얼음낚시] 낚시 중에는 제자리
+    if (!state.isChatting && !av.isDissolving && !FISH.busy() && !CURL.busy() && !SLED.busy() && !BAMBOO.busy()) { // [얼음낚시] 낚시 중에는 제자리
       const noPass = SNOW.noWallPass(); // [눈싸움 대회] 경기 60초 동안 Shift(빨리 걷기·벽 통과)와 벽 통과 모드 금지
       const shiftOn = !noPass && (state.keys['ShiftLeft'] || state.keys['ShiftRight']);
       let baseSpeed = shiftOn ? 480 : 240;
@@ -3787,7 +3789,7 @@
     // ... 별도 draw 함수에서 처리됨
 
     // [v16.1] 점프 물리 엔진 (수치 정상화 및 NaN 방지)
-    if (av.canJump && state.keys['Space'] && !av.isJumping && !state.isChatting && !FISH.busy() && !CURL.busy() && !SLED.busy()) {
+    if (av.canJump && state.keys['Space'] && !av.isJumping && !state.isChatting && !FISH.busy() && !CURL.busy() && !SLED.busy() && !BAMBOO.busy()) {
       av.jumpVel = -400; // 초기 점속 (델타타임 미적용, 초당 픽셀)
       av.isJumping = true;
     }
@@ -3879,6 +3881,7 @@
     SLED.update(dt); // [튜브 눈썰매]
     TOUR.update(dt); // [조각상 스탬프 투어]
     SMAN.update(dt); // [눈사람]
+    BAMBOO.update(dt); // [죽림 수련장]
     PORTAL.update(dt); // [겨울왕국] 출입구
     // [분수대] 애니메이션 프레임 업데이트
     updateFountain(dt);
@@ -5601,6 +5604,7 @@
       try { SLED.mount(btn); } catch (err) { console.warn('[튜브 눈썰매] 준비 실패:', err); }
       try { TOUR.mount(btn); } catch (err) { console.warn('[스탬프 투어] 준비 실패:', err); }
       try { SMAN.mount(btn); } catch (err) { console.warn('[눈사람] 준비 실패:', err); }
+      try { BAMBOO.mount(btn); } catch (err) { console.warn('[죽림 수련장] 준비 실패:', err); }
       // [휴대폰 최적화] 터치 화면에서는 이모티콘·놀이 버튼을 한 버튼으로 접어 두고, 누르면 펼친다(하나 고르면 다시 접힘)
       if (document.body.classList.contains('touch-ui')) {
         const tg = document.createElement('button');
@@ -7942,6 +7946,521 @@
     };
   })();
 
+
+  /* =====================================================================
+     [죽림 수련장 — 60초 죽림 베기] 겨울왕국 우상단 눈밭의 대나무 숲 (2026-12-26)
+     - 1단계(이번): 대나무 숲(코드로 그림, 바람에 살랑)·표지판·놀이 창 틀. 숲 자리는 걸어 들어갈 수 없다(충돌 지도에 표시)
+     - 2~4단계(예정): 60초 베기 본체 → 연출(진동·소리·등급) → 오늘의 죽림고수 순위판
+     - 혼자 하는 놀이(다른 접속자 화면에는 보이지 않음). 기록은 이 기기(localStorage lh_bamboo_v1)
+     ===================================================================== */
+  const BAMBOO = (() => {
+    const GROVE = { x0: 2980, x1: 3340, y0: 0, y1: 560 }; // 4000 기준: 걸어 들어갈 수 없는 영역(숲과 그 뒤쪽)
+    const SIGN = { x: 2890, y: 340 };                       // 표지판이 서 있는 땅 위치(4000 기준) — 숲 왼쪽의 빈 눈밭
+    const KEY = 'lh_bamboo_v1';
+    let me = null, ui = null, btnEl = null;
+
+    const k = () => (state.currentMapImg ? state.currentMapImg.width / 4000 : 1);
+    const toast = m => { try { GUIDE.toast(m); } catch (e) { } };
+    function el(tag, css, text) { const e = document.createElement(tag); if (css) e.style.cssText = css; if (text !== undefined) e.textContent = text; return e; }
+    function load() { let v = null; try { v = JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { } return v && typeof v === 'object' ? v : { best: 0, plays: 0 }; }
+
+    // 같은 숲이 매번 같은 모양이 되도록 고정 난수를 쓴다
+    const rng = seed => () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+    const STALKS = (() => {
+      const r = rng(20261226), out = [];
+      // [뒤줄(촘촘·어둡게), 가운데줄, 앞줄]: 소나무가 비치지 않도록 뒤줄은 빽빽하게
+      [{ y: 462, gap: 24, h: [250, 310], w: [9, 12], shade: 0.62 }, { y: 502, gap: 33, h: [275, 340], w: [12, 15], shade: 0.8 }, { y: 540, gap: 44, h: [295, 365], w: [14, 18], shade: 1 }].forEach(row => {
+        for (let x = GROVE.x0 + 12; x <= GROVE.x1 - 8; x += row.gap) {
+          out.push({ x: x + (r() - 0.5) * row.gap * 0.5, y: row.y + (r() - 0.5) * 8, h: row.h[0] + r() * (row.h[1] - row.h[0]), w: row.w[0] + r() * (row.w[1] - row.w[0]), shade: row.shade, ph: r() * 6.28, hue: 92 + r() * 14 });
+        }
+      });
+      out.sort((a, b) => a.y - b.y);
+      return out;
+    })();
+
+    // ---------- 충돌 지도에 숲 자리를 막힌 곳으로 표시(겨울왕국 지도를 읽을 때 한 번) ----------
+    function patchMask(mask, w, h) {
+      if (!isWinterFloor() || !mask) return;
+      const kk = w / 4000, x0 = Math.floor(GROVE.x0 * kk), x1 = Math.min(w, Math.ceil(GROVE.x1 * kk)), y0 = Math.floor(GROVE.y0 * kk), y1 = Math.min(h, Math.ceil(GROVE.y1 * kk));
+      for (let y = y0; y < y1; y++) mask.fill(1, y * w + x0, y * w + x1);
+    }
+
+    // ---------- 그리기 ----------
+    function leaf(x, y, ang, len, wid, col) {
+      const ex = x + Math.cos(ang) * len, ey = y + Math.sin(ang) * len, nx = -Math.sin(ang) * wid, ny = Math.cos(ang) * wid;
+      ctx.fillStyle = col;
+      ctx.beginPath(); ctx.moveTo(x, y);
+      ctx.quadraticCurveTo((x + ex) / 2 + nx, (y + ey) / 2 + ny, ex, ey);
+      ctx.quadraticCurveTo((x + ex) / 2 - nx, (y + ey) / 2 - ny, x, y);
+      ctx.fill();
+    }
+    function stalk(s, t) {
+      const seg = 7, amp = 7 + s.w * 0.25, pts = [];
+      for (let i = 0; i <= seg; i++) {
+        const f = i / seg;
+        pts.push({ x: s.x + Math.sin(t * 1.25 + s.ph) * amp * f * f + Math.sin(t * 2.3 + s.ph * 2) * 2 * f, y: s.y - s.h * f });
+      }
+      const L = 30 * s.shade + 9, body = 'hsl(' + s.hue + ',46%,' + L + '%)', dark = 'hsl(' + s.hue + ',52%,' + (L - 11) + '%)', lite = 'hsl(' + (s.hue - 8) + ',55%,' + (L + 16) + '%)';
+      // 눈 쌓인 밑동
+      ctx.fillStyle = 'rgba(255,255,255,.9)';
+      ctx.beginPath(); ctx.ellipse(s.x, s.y + 4, s.w * 1.7 + 8, 7, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.lineCap = 'butt';
+      for (let i = 0; i < seg; i++) {
+        const a = pts[i], b = pts[i + 1], w = s.w * (1 - 0.28 * (i / seg));
+        ctx.strokeStyle = body; ctx.lineWidth = w;
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+        ctx.strokeStyle = lite; ctx.lineWidth = Math.max(2, w * 0.22);
+        ctx.beginPath(); ctx.moveTo(a.x - w * 0.22, a.y); ctx.lineTo(b.x - w * 0.22, b.y); ctx.stroke();
+        ctx.strokeStyle = dark; ctx.lineWidth = Math.max(3, w * 0.28); // 마디
+        ctx.beginPath(); ctx.moveTo(b.x - w * 0.62, b.y); ctx.lineTo(b.x + w * 0.62, b.y); ctx.stroke();
+      }
+      // 잎: 위쪽 세 마디에서 아래로 늘어지게
+      const lc = 'hsl(' + (s.hue + 8) + ',50%,' + (L + 4) + '%)', ld = 'hsl(' + (s.hue + 12) + ',55%,' + (L - 4) + '%)';
+      for (let i = seg - 3; i <= seg; i++) {
+        const p = pts[i], sway = Math.sin(t * 1.6 + s.ph + i) * 0.12, len = 46 + s.w * 1.6 - (seg - i) * 4;
+        leaf(p.x, p.y, -0.25 + sway, len, 5.5, lc); leaf(p.x, p.y, Math.PI + 0.25 - sway, len, 5.5, ld);
+        if (i >= seg - 1) { leaf(p.x, p.y, -0.95 + sway, len * 0.8, 5, ld); leaf(p.x, p.y, Math.PI + 0.95 - sway, len * 0.8, 5, lc); }
+      }
+      const tp = pts[seg];
+      ctx.fillStyle = 'rgba(255,255,255,.92)'; // 꼭대기에 내려앉은 눈
+      ctx.beginPath(); ctx.ellipse(tp.x, tp.y - 2, s.w * 0.9 + 5, 6, 0, 0, Math.PI * 2); ctx.fill();
+    }
+    function nearSign() {
+      if (!isWinterFloor() || !state.avatar) return false;
+      const fx = state.avatar.x + 32, fy = state.avatar.y + 90, kk = k();
+      return Math.hypot(fx - SIGN.x * kk, (fy - SIGN.y * kk) * 1.3) < 150 * kk + 20;
+    }
+    function drawSign() {
+      const kk = k(), bx = SIGN.x * kk, by = SIGN.y * kk, w = 184, h = 116, x0 = bx - w / 2, y0 = by - 44 - h;
+      ctx.save();
+      ctx.fillStyle = 'rgba(30,41,59,.2)'; ctx.beginPath(); ctx.ellipse(bx, by, w * 0.42, 8, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#6b4423'; ctx.fillRect(x0 + 22, y0 + h - 6, 10, 50); ctx.fillRect(x0 + w - 32, y0 + h - 6, 10, 50);
+      const g = ctx.createLinearGradient(0, y0, 0, y0 + h); g.addColorStop(0, '#a86b3c'); g.addColorStop(1, '#7c4a26');
+      ctx.fillStyle = g; ctx.beginPath(); if (ctx.roundRect) ctx.roundRect(x0, y0, w, h, 10); else ctx.rect(x0, y0, w, h); ctx.fill();
+      ctx.strokeStyle = '#4a2c14'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.fillStyle = '#f8fbff'; ctx.beginPath(); ctx.ellipse(bx, y0 + 1, w / 2 + 3, 7, 0, Math.PI, 0); ctx.fill();
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#bbf7d0'; ctx.font = '800 15px "Noto Sans KR",sans-serif'; ctx.fillText('🎋 죽림 수련장', bx, y0 + 21);
+      ctx.fillStyle = '#fff7ed'; ctx.font = '700 12.5px "Noto Sans KR",sans-serif';
+      ctx.fillText('60초 대나무 베기', bx, y0 + 49);
+      const b = load().best;
+      ctx.fillText(b ? '내 최고 ' + b + '점 · ' + rankOf(b).n : '아직 기록이 없어요', bx, y0 + 70);
+      ctx.font = '600 10.5px "Noto Sans KR",sans-serif'; ctx.fillStyle = 'rgba(255,247,237,.8)';
+      ctx.fillText(nearSign() ? 'F키(F버튼)로 시작' : '가까이 오면 시작할 수 있어요', bx, y0 + h - 12);
+      ctx.restore();
+    }
+    // 캐릭터보다 먼저: 대나무 숲과 표지판(숲 자리는 걸어 들어갈 수 없으므로 앞뒤 가림이 필요 없다)
+    function drawUnder() {
+      if (!isWinterFloor() || !state.currentMapImg || !state.cam) return;
+      const kk = k(), c = state.cam, t = performance.now() / 1000;
+      const gx0 = (GROVE.x0 - 80) * kk, gx1 = (GROVE.x1 + 80) * kk, gy1 = (GROVE.y1 + 60) * kk;
+      if (gx1 < c.x || gx0 > c.x + (c.w || 1920) || gy1 < c.y) return; // 화면 밖이면 건너뜀
+      ctx.save();
+      ctx.scale(kk, kk); // 4000 기준 좌표로 그린다
+      STALKS.forEach(s => stalk(s, t));
+      ctx.restore();
+      drawSign();
+    }
+
+    // ---------- 놀이(60초 죽림 베기) ----------
+    // 화면(캔버스) 400×210: 세 줄로 대나무가 내려오고, 칼날 선(BL)에 닿을 때 그 줄의 버튼을 누르면 벤다
+    const SW = 400, SH = 210, BL = 150, LX = [67, 200, 333], WIN = 52;
+    const GRADES = [{ d: 18, pt: 3, t: '정확!', c: '#fde047' }, { d: 34, pt: 2, t: '좋아요', c: '#86efac' }, { d: 52, pt: 1, t: '아슬!', c: '#fdba74' }];
+    let DURATION = 60;
+    let g = null, objs = [], fx = [], nextId = 1, spawnT = 0, lastLane = -1, sameRun = 0, flash = [0, 0, 0], cool = [0, 0, 0], go = 0;
+    const mult = c => (c >= 20 ? 3 : c >= 10 ? 2 : c >= 5 ? 1.5 : 1);
+    const speedAt = t => 160 + 2.2 * t;                                   // 처음 느리고 갈수록 빨라진다(160 → 약 292)
+    const intervalAt = t => Math.max(0.5, 1.0 - 0.0085 * t) + Math.random() * 0.18;
+    const pickType = t => { const r = Math.random(); if (t > 6 && r < 0.14) return 'ice'; if (t > 4 && r > 0.92) return 'gold'; return 'bamboo'; };
+
+    // 고수 등급(점수 기준): 정확하게 오래 이어 벨수록 높아진다. 죽림고수 = 거의 만점대
+    const RANKS = [{ n: '초심', min: 0, e: '🌱' }, { n: '견습', min: 60, e: '🎋' }, { n: '중수', min: 140, e: '🥋' }, { n: '고수', min: 250, e: '🗡️' }, { n: '죽림고수', min: 400, e: '👑' }];
+    const rankOf = sc => { let r = RANKS[0]; RANKS.forEach(x => { if (sc >= x.min) r = x; }); return r; };
+    const nextRank = sc => RANKS.find(x => x.min > sc) || null;
+    let shake = 0, redF = 0, banner = null;
+
+    // ---------- 소리(파일 없이 합성)와 진동 ----------
+    let audio = null;
+    function ac() { try { if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)(); if (audio.state === 'suspended') audio.resume(); } catch (e) { } return audio; }
+    function beep(notes) {
+      try {
+        if (!ac()) return;
+        let t = audio.currentTime;
+        notes.forEach(n => {
+          const o = audio.createOscillator(), gn = audio.createGain();
+          o.type = n[2] || 'sine'; o.frequency.setValueAtTime(n[0], t);
+          gn.gain.setValueAtTime(0.0001, t); gn.gain.exponentialRampToValueAtTime(0.15, t + 0.01); gn.gain.exponentialRampToValueAtTime(0.0001, t + n[1]);
+          o.connect(gn); gn.connect(audio.destination); o.start(t); o.stop(t + n[1] + 0.02);
+          t += n[1] * 0.8;
+        });
+      } catch (e) { }
+    }
+    function swish(vol, f0) { // 칼이 지나가는 "쉬익" 소리: 짧은 잡음을 대역 필터로
+      try {
+        if (!ac()) return;
+        const n = Math.floor(audio.sampleRate * 0.14), buf = audio.createBuffer(1, n, audio.sampleRate), d = buf.getChannelData(0);
+        for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 2);
+        const src = audio.createBufferSource(), bp = audio.createBiquadFilter(), gn = audio.createGain();
+        src.buffer = buf; bp.type = 'bandpass'; bp.Q.value = 0.9;
+        bp.frequency.setValueAtTime(f0, audio.currentTime); bp.frequency.exponentialRampToValueAtTime(f0 * 0.4, audio.currentTime + 0.14);
+        gn.gain.value = vol; src.connect(bp); bp.connect(gn); gn.connect(audio.destination); src.start();
+      } catch (e) { }
+    }
+    const buzz = pat => { try { HAPTIC.buzz(pat); } catch (e) { } };
+    function milestone(c) {
+      banner = { txt: '🔥 ' + c + '콤보!  점수 ×' + mult(c), t: 0, life: 1.1 };
+      beep([[784, 0.07], [988, 0.07], [1319, 0.18]]); buzz([40, 40, 40]);
+    }
+
+    function newGame() {
+      g = { t: 0, score: 0, combo: 0, bestCombo: 0, cuts: 0, miss: 0, perfect: 0, swing: 0, ice: 0 };
+      objs = []; fx = []; spawnT = 0.5; lastLane = -1; sameRun = 0; flash = [0, 0, 0]; cool = [0, 0, 0]; go = 0; shake = 0; redF = 0; banner = null;
+    }
+    function spawn() {
+      let lane; do { lane = Math.floor(Math.random() * 3); } while (lane === lastLane && sameRun >= 2);
+      sameRun = lane === lastLane ? sameRun + 1 : 1; lastLane = lane;
+      objs.push({ id: nextId++, lane: lane, y: -42, type: pickType(g.t), snow: Math.random() < 0.35, cut: false });
+      if (g.t > 22 && Math.random() < 0.16) { // 가끔 다른 줄에 하나 더(동시에)
+        let l2; do { l2 = Math.floor(Math.random() * 3); } while (l2 === lane);
+        objs.push({ id: nextId++, lane: l2, y: -42, type: Math.random() < 0.2 ? 'ice' : 'bamboo', snow: Math.random() < 0.35, cut: false });
+      }
+    }
+    function addText(x, y, txt, col, size) { fx.push({ k: 'text', x: x, y: y, txt: txt, col: col, size: size || 17, t: 0, life: 0.8 }); }
+    function addCutFx(o) {
+      const x = LX[o.lane], y = BL, gold = o.type === 'gold';
+      fx.push({ k: 'half', x: x, y: y - 20, vx: -110, vy: -150, rot: 0, vr: -3.2, t: 0, life: 0.7, top: true, gold: gold, snow: o.snow });
+      fx.push({ k: 'half', x: x, y: y + 20, vx: 100, vy: 30, rot: 0, vr: 2.6, t: 0, life: 0.7, top: false, gold: gold, snow: o.snow });
+      for (let i = 0; i < (gold ? 12 : 7); i++) fx.push({ k: 'dot', x: x + (Math.random() - 0.5) * 22, y: y + (Math.random() - 0.5) * 24, vx: (Math.random() - 0.5) * 220, vy: -Math.random() * 160, t: 0, life: 0.55, col: gold ? '#fde68a' : '#ffffff', r: 2 + Math.random() * 2 });
+    }
+    function addIceFx(o) {
+      for (let i = 0; i < 9; i++) fx.push({ k: 'dot', x: LX[o.lane], y: BL, vx: (Math.random() - 0.5) * 300, vy: -Math.random() * 220, t: 0, life: 0.6, col: i % 2 ? '#bde7ff' : '#ffffff', r: 3 + Math.random() * 3 });
+    }
+    function missed(o) { g.miss++; g.combo = 0; addText(LX[o.lane], BL + 28, '놓침', '#cbd5e1', 15); beep([[220, 0.12]]); buzz(18); }
+    function press(lane) {
+      if (!me || me.phase !== 'play' || cool[lane] > 0) return;
+      flash[lane] = 0.16;
+      const near = objs.filter(o => o.lane === lane && !o.cut && Math.abs(o.y - BL) <= WIN)
+        .sort((a, b) => (a.type === 'ice') - (b.type === 'ice') || Math.abs(a.y - BL) - Math.abs(b.y - BL));
+      const o = near[0];
+      if (!o) { // 헛베기
+        g.swing++; g.combo = 0; g.score = Math.max(0, g.score - 1); cool[lane] = 0.2;
+        addText(LX[lane], BL - 30, '헛!  -1', '#fca5a5', 15);
+        swish(0.14, 1700); buzz(12);
+        return;
+      }
+      o.cut = true;
+      if (o.type === 'ice') { // 얼음덩이를 베면 감점
+        g.ice++; g.combo = 0; g.score = Math.max(0, g.score - 3);
+        addIceFx(o); addText(LX[lane], BL - 34, '얼음덩이! -3', '#93c5fd', 16);
+        shake = 0.25; redF = 0.25; swish(0.3, 900); beep([[190, 0.14, 'sawtooth'], [130, 0.24, 'square']]); buzz(170);
+        return;
+      }
+      const d = Math.abs(o.y - BL), gi = GRADES.findIndex(x => d <= x.d), gr = GRADES[gi];
+      g.combo++; g.cuts++; if (gi === 0) g.perfect++;
+      if (g.combo > g.bestCombo) g.bestCombo = g.combo;
+      const base = o.type === 'gold' ? [10, 8, 6][gi] : gr.pt, pts = Math.round(base * mult(g.combo));
+      g.score += pts;
+      addCutFx(o); addText(LX[lane], BL - 36, (o.type === 'gold' ? '✨ ' : '') + gr.t + ' +' + pts, gr.c, o.type === 'gold' ? 19 : 17);
+      swish(gi === 0 ? 0.5 : 0.36, gi === 0 ? 3400 : gi === 1 ? 2800 : 2200);
+      if (o.type === 'gold') { beep([[1319, 0.07, 'triangle'], [1760, 0.07, 'triangle'], [2093, 0.26, 'triangle']]); buzz([30, 30, 60]); }
+      else { beep(gi === 0 ? [[1175, 0.05, 'triangle'], [1568, 0.1, 'triangle']] : gi === 1 ? [[988, 0.08, 'triangle']] : [[740, 0.08, 'triangle']]); buzz(gi === 0 ? 28 : gi === 1 ? 20 : 14); }
+      if (g.combo === 5 || g.combo === 10 || g.combo === 20) milestone(g.combo);
+    }
+
+    // ---------- 그리기(놀이 화면) ----------
+    const BGSTALKS = (() => { const r = rng(777), o = []; for (let i = 0; i < 16; i++) o.push({ x: 8 + i * 25 + r() * 10, w: 3 + r() * 5, a: 0.12 + r() * 0.16 }); return o; })();
+    function drawBamboo(c, x, y, o, sc) {
+      const gold = o.type === 'gold', w = 30 * (sc || 1), h = 80 * (sc || 1);
+      c.save(); c.translate(x, y);
+      if (gold) { c.shadowColor = '#fde047'; c.shadowBlur = 16; }
+      const gr = c.createLinearGradient(-w / 2, 0, w / 2, 0);
+      if (gold) { gr.addColorStop(0, '#d99a00'); gr.addColorStop(0.45, '#fff0a0'); gr.addColorStop(1, '#e0a800'); }
+      else { gr.addColorStop(0, '#2f8f2a'); gr.addColorStop(0.42, '#86e06a'); gr.addColorStop(1, '#2a7d27'); }
+      c.fillStyle = gr; c.fillRect(-w / 2, -h / 2, w, h);
+      c.shadowBlur = 0;
+      c.fillStyle = gold ? 'rgba(146,96,0,.75)' : 'rgba(22,86,28,.8)';
+      [-h * 0.18, h * 0.2].forEach(ny => c.fillRect(-w / 2 - 2, ny - 2, w + 4, 5)); // 마디
+      c.fillStyle = 'rgba(255,255,255,.28)'; c.fillRect(-w / 2 + 4, -h / 2, 4, h);
+      if (!gold) { // 잎 한 쌍
+        c.fillStyle = '#5cc24a';
+        c.beginPath(); c.moveTo(w / 2, -h * 0.18); c.quadraticCurveTo(w / 2 + 20, -h * 0.3, w / 2 + 26, -h * 0.1); c.quadraticCurveTo(w / 2 + 12, -h * 0.16, w / 2, -h * 0.18); c.fill();
+      }
+      if (o.snow) { c.fillStyle = 'rgba(255,255,255,.95)'; c.beginPath(); c.ellipse(0, -h / 2, w / 2 + 3, 5, 0, 0, Math.PI * 2); c.fill(); }
+      if (gold) { c.fillStyle = '#fff'; const sp = (performance.now() / 160) % 2; c.globalAlpha = 0.5 + 0.5 * Math.abs(Math.sin(sp * 3)); c.fillRect(-1.5, -h / 2 - 10, 3, 10); c.fillRect(-6, -h / 2 - 6, 12, 3); c.globalAlpha = 1; }
+      c.restore();
+    }
+    function drawIce(c, x, y) {
+      c.save(); c.translate(x, y);
+      const gr = c.createLinearGradient(-26, -26, 26, 26); gr.addColorStop(0, '#e8f7ff'); gr.addColorStop(0.5, '#9fd8f5'); gr.addColorStop(1, '#68b4e0');
+      c.fillStyle = gr; c.strokeStyle = '#ffffff'; c.lineWidth = 3;
+      c.beginPath(); if (c.roundRect) c.roundRect(-26, -26, 52, 52, 10); else c.rect(-26, -26, 52, 52); c.fill(); c.stroke();
+      c.strokeStyle = 'rgba(255,255,255,.85)'; c.lineWidth = 2; c.beginPath(); c.moveTo(-14, -6); c.lineTo(0, 4); c.lineTo(-4, 16); c.moveTo(0, 4); c.lineTo(14, 8); c.stroke();
+      c.fillStyle = '#1e3a5f'; c.font = '700 13px sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText('✕', 0, -14);
+      c.restore();
+    }
+    function render() {
+      if (!ui || !ui.cv) return;
+      const c = ui.cx;
+      c.setTransform(ui.dpr, 0, 0, ui.dpr, 0, 0);
+      if (shake > 0) c.translate((Math.random() - 0.5) * 7, (Math.random() - 0.5) * 7); // 얼음덩이를 베면 화면이 흔들린다
+      const bg = c.createLinearGradient(0, 0, 0, SH); bg.addColorStop(0, '#0b2a30'); bg.addColorStop(1, '#16493e');
+      c.fillStyle = bg; c.fillRect(0, 0, SW, SH);
+      const mg = c.createRadialGradient(352, 30, 2, 352, 30, 46); mg.addColorStop(0, 'rgba(255,250,220,.95)'); mg.addColorStop(0.25, 'rgba(255,250,220,.35)'); mg.addColorStop(1, 'rgba(255,250,220,0)');
+      c.fillStyle = mg; c.fillRect(300, 0, 100, 80);
+      BGSTALKS.forEach(b => { c.fillStyle = 'rgba(8,36,30,' + (0.5 + b.a) + ')'; c.fillRect(b.x, 0, b.w, SH); });
+      LX.forEach((x, i) => { // 세 줄
+        c.fillStyle = i === 1 ? 'rgba(255,255,255,.07)' : 'rgba(255,255,255,.035)'; c.fillRect(x - 64, 0, 128, SH);
+        if (flash[i] > 0) { c.fillStyle = 'rgba(190,255,235,' + (flash[i] / 0.16 * 0.22) + ')'; c.fillRect(x - 64, 0, 128, SH); }
+      });
+      c.strokeStyle = 'rgba(255,255,255,.12)'; c.lineWidth = 1; [133, 267].forEach(x => { c.beginPath(); c.moveTo(x, 0); c.lineTo(x, SH); c.stroke(); });
+      // 칼날 선
+      const mm = g ? mult(g.combo) : 1, bc = mm >= 3 ? '#f0abfc' : mm >= 2 ? '#fde047' : mm >= 1.5 ? '#86efac' : '#c8ffee'; // 콤보가 높을수록 칼날 빛이 바뀐다
+      c.save(); c.shadowColor = bc; c.shadowBlur = 10 + (mm - 1) * 7; c.strokeStyle = bc; c.lineWidth = mm >= 2 ? 4 : 3;
+      c.beginPath(); c.moveTo(6, BL); c.lineTo(SW - 6, BL); c.stroke(); c.restore();
+      LX.forEach(x => { c.strokeStyle = 'rgba(255,255,255,.4)'; c.lineWidth = 2; c.beginPath(); c.arc(x, BL, 28, 0, Math.PI * 2); c.stroke(); });
+      // 물체
+      objs.forEach(o => { if (o.cut) return; if (o.type === 'ice') drawIce(c, LX[o.lane], o.y); else drawBamboo(c, LX[o.lane], o.y, o); });
+      // 베는 번쩍임
+      LX.forEach((x, i) => { if (flash[i] > 0) { const a = flash[i] / 0.16; c.save(); c.globalAlpha = a; c.shadowColor = '#ffffff'; c.shadowBlur = 12; c.strokeStyle = '#ffffff'; c.lineWidth = 4; c.lineCap = 'round'; c.beginPath(); c.moveTo(x - 46 + (1 - a) * 20, BL - 44 + (1 - a) * 20); c.lineTo(x + 46, BL + 44); c.stroke(); c.restore(); } });
+      // 효과
+      fx.forEach(f => {
+        const k2 = f.t / f.life, al = Math.max(0, 1 - k2);
+        if (f.k === 'half') {
+          c.save(); c.globalAlpha = al; c.translate(f.x, f.y); c.rotate(f.rot);
+          const gr = c.createLinearGradient(-15, 0, 15, 0); if (f.gold) { gr.addColorStop(0, '#d99a00'); gr.addColorStop(0.5, '#fff0a0'); gr.addColorStop(1, '#e0a800'); } else { gr.addColorStop(0, '#2f8f2a'); gr.addColorStop(0.45, '#86e06a'); gr.addColorStop(1, '#2a7d27'); }
+          c.fillStyle = gr; c.fillRect(-15, -20, 30, 40);
+          c.fillStyle = f.gold ? 'rgba(146,96,0,.75)' : 'rgba(22,86,28,.8)'; c.fillRect(-17, f.top ? 6 : -8, 34, 5);
+          c.restore();
+        } else if (f.k === 'dot') { c.globalAlpha = al; c.fillStyle = f.col; c.beginPath(); c.arc(f.x, f.y, f.r, 0, Math.PI * 2); c.fill(); c.globalAlpha = 1; }
+        else if (f.k === 'text') {
+          c.save(); c.globalAlpha = Math.min(1, al * 1.6); c.font = '900 ' + f.size + 'px "Noto Sans KR",sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.lineWidth = 4; c.strokeStyle = 'rgba(0,0,0,.65)'; c.strokeText(f.txt, f.x, f.y); c.fillStyle = f.col; c.fillText(f.txt, f.x, f.y); c.restore();
+        }
+      });
+      if (redF > 0) { c.fillStyle = 'rgba(239,68,68,' + (redF / 0.25 * 0.32) + ')'; c.fillRect(0, 0, SW, SH); }
+      if (g && me && me.phase === 'play' && DURATION - g.t <= 5) { // 마지막 5초: 가장자리가 붉게 깜빡
+        c.save(); c.strokeStyle = 'rgba(248,113,113,' + (0.25 + 0.3 * Math.abs(Math.sin(g.t * 6))) + ')'; c.lineWidth = 8; c.strokeRect(0, 0, SW, SH); c.restore();
+      }
+      if (banner) {
+        const k2 = banner.t / banner.life, sc = 0.7 + 0.5 * Math.min(1, banner.t / 0.18), al = Math.max(0, Math.min(1, (1 - k2) * 2.2));
+        c.save(); c.globalAlpha = al; c.translate(SW / 2, 40); c.scale(sc, sc); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 25px "Noto Sans KR",sans-serif';
+        c.lineWidth = 5; c.strokeStyle = 'rgba(0,0,0,.65)'; c.strokeText(banner.txt, 0, 0); c.fillStyle = '#fdba74'; c.fillText(banner.txt, 0, 0); c.restore();
+      }
+      // 카운트다운·시작 신호
+      if (me && me.phase === 'count') {
+        const n = Math.ceil(me.c);
+        c.save(); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 84px "Outfit","Noto Sans KR",sans-serif';
+        c.lineWidth = 6; c.strokeStyle = 'rgba(0,0,0,.55)'; c.strokeText(String(n), SW / 2, 88); c.fillStyle = '#fde047'; c.fillText(String(n), SW / 2, 88); c.restore();
+      } else if (go > 0) {
+        c.save(); c.globalAlpha = Math.min(1, go * 2); c.textAlign = 'center'; c.textBaseline = 'middle'; c.font = '900 56px "Noto Sans KR",sans-serif';
+        c.lineWidth = 6; c.strokeStyle = 'rgba(0,0,0,.55)'; c.strokeText('시작!', SW / 2, 88); c.fillStyle = '#86efac'; c.fillText('시작!', SW / 2, 88); c.restore();
+      }
+    }
+
+    // ---------- 놀이 창 ----------
+    function setView(v) { // 'intro' | 'game' | 'result'
+      ui.intro.style.display = v === 'intro' ? 'flex' : 'none';
+      ui.game.style.display = v === 'game' ? 'flex' : 'none';
+      ui.result.style.display = v === 'result' ? 'flex' : 'none';
+    }
+    function buildUi() {
+      if (ui) return ui;
+      const wrap = document.getElementById('world-container') || document.body;
+      if (!document.getElementById('bb-style')) {
+        const st = document.createElement('style'); st.id = 'bb-style';
+        st.textContent = '@keyframes bbPop{0%{transform:scale(.2) rotate(-14deg);opacity:0}60%{transform:scale(1.2) rotate(5deg);opacity:1}100%{transform:scale(1) rotate(0);opacity:1}}@keyframes bbBeat{0%,100%{transform:scale(1)}50%{transform:scale(1.2)}}';
+        document.head.appendChild(st);
+      }
+      const box = el('div', 'position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:70;display:none;flex-direction:column;width:min(92vw,420px);box-sizing:border-box;padding:12px 14px;' +
+        'background:rgba(15,23,42,.97);border:1px solid rgba(134,239,172,.45);border-radius:18px;color:#fff;font:600 14px/1.45 "Noto Sans KR",sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.4);user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;');
+      // (1) 소개
+      const intro = el('div', 'display:flex;flex-direction:column;gap:10px;');
+      intro.appendChild(el('div', 'font-size:17px;font-weight:900;color:#bbf7d0;', '🎋 죽림 수련장'));
+      intro.appendChild(el('div', 'font-size:13.5px;color:#e2e8f0;white-space:pre-line;', '위에서 내려오는 대나무가 칼날 선에 닿을 때 베세요.\n◀ 왼쪽 · 가운데 · 오른쪽 ▶ 버튼 (PC: ← ↑(F) →)\n정확할수록 높은 점수, 연속으로 베면 콤보 점수!\n얼음덩이는 베면 감점, 황금 대나무는 10점! 제한 시간 60초'));
+      intro.appendChild(el('div', 'font-size:12.5px;color:#a7f3d0;', '등급: ' + RANKS.map(r => r.e + r.n + (r.min ? '(' + r.min + ')' : '')).join(' → ')));
+      const rec = el('div', 'font-size:13px;color:#fde68a;', '');
+      const row = el('div', 'display:flex;gap:8px;');
+      const vibBtn = () => { // 📳 진동 켜기/끄기(진동이 되는 휴대폰에서만 보임)
+        if (!HAPTIC.can()) return null;
+        const b = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 10px;font:800 13px sans-serif;background:rgba(255,255,255,.16);color:#fff;cursor:pointer;touch-action:manipulation;', '');
+        const sync = () => { b.textContent = HAPTIC.isOff() ? '📴 진동 꺼짐' : '📳 진동 켜짐'; b.style.opacity = HAPTIC.isOff() ? '.6' : '1'; };
+        b.addEventListener('click', () => { HAPTIC.setOff(!HAPTIC.isOff()); sync(); if (!HAPTIC.isOff()) HAPTIC.test(); else toast('📴 진동을 껐어요. 다시 누르면 켜져요.'); });
+        sync(); return b;
+      };
+      const start = el('button', 'flex:1;border:0;border-radius:12px;padding:12px;font:800 16px sans-serif;background:#4ade80;color:#052e16;cursor:pointer;touch-action:manipulation;', '▶ 시작');
+      const quit = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 14px;font:800 14px sans-serif;background:rgba(248,113,113,.4);color:#fff;cursor:pointer;touch-action:manipulation;', '✕ 그만하기');
+      row.appendChild(start); { const vb = vibBtn(); if (vb) row.appendChild(vb); } row.appendChild(quit);
+      intro.appendChild(rec); intro.appendChild(row);
+      // (2) 놀이 화면
+      const game = el('div', 'display:none;flex-direction:column;gap:7px;');
+      const hud = el('div', 'display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:900;font-size:15px;');
+      const timeEl = el('div', 'min-width:72px;color:#fde68a;', '⏱ 60');
+      const comboEl = el('div', 'flex:1;text-align:center;color:#fb923c;font-size:14px;', '');
+      const scoreEl = el('div', 'min-width:84px;text-align:right;color:#bbf7d0;', '점수 0');
+      const stop = el('button', 'border:0;border-radius:9px;padding:3px 8px;font:800 12px sans-serif;background:rgba(248,113,113,.35);color:#fff;cursor:pointer;touch-action:manipulation;', '✕');
+      hud.appendChild(timeEl); hud.appendChild(comboEl); hud.appendChild(scoreEl); hud.appendChild(stop);
+      const bar = el('div', 'height:5px;border-radius:3px;background:rgba(255,255,255,.14);overflow:hidden;');
+      const barIn = el('div', 'height:100%;width:100%;background:linear-gradient(90deg,#4ade80,#fde047);');
+      bar.appendChild(barIn);
+      const cv = document.createElement('canvas'); const dpr = Math.min(2, window.devicePixelRatio || 1);
+      cv.width = SW * dpr; cv.height = SH * dpr; cv.style.cssText = 'width:100%;height:auto;aspect-ratio:' + SW + '/' + SH + ';border-radius:12px;display:block;touch-action:none;';
+      const pad = el('div', 'display:flex;gap:8px;');
+      const mk = (lane, label, sub) => {
+        const b = el('button', 'flex:1;border:0;border-radius:14px;padding:10px 4px;background:linear-gradient(180deg,#34d399,#059669);color:#052e16;font:900 22px sans-serif;cursor:pointer;touch-action:none;box-shadow:0 4px 0 #047857;-webkit-user-select:none;user-select:none;', label);
+        b.appendChild(el('div', 'font:700 11px sans-serif;opacity:.75;margin-top:2px;', sub));
+        const down = e => { e.preventDefault(); b.style.transform = 'translateY(3px)'; b.style.boxShadow = '0 1px 0 #047857'; press(lane); };
+        const up = () => { b.style.transform = ''; b.style.boxShadow = '0 4px 0 #047857'; };
+        b.addEventListener('pointerdown', down); b.addEventListener('pointerup', up); b.addEventListener('pointerleave', up); b.addEventListener('pointercancel', up);
+        return b;
+      };
+      pad.appendChild(mk(0, '◀', '왼쪽 (←)')); pad.appendChild(mk(1, '⬆', '가운데 (↑ F)')); pad.appendChild(mk(2, '▶', '오른쪽 (→)'));
+      game.appendChild(hud); game.appendChild(bar); game.appendChild(cv); game.appendChild(pad);
+      // (3) 결과
+      const result = el('div', 'display:none;flex-direction:column;gap:10px;align-items:stretch;');
+      const rTitle = el('div', 'font-size:17px;font-weight:900;color:#bbf7d0;text-align:center;', '🎋 수련 끝!');
+      const rRank = el('div', 'font-size:30px;font-weight:900;text-align:center;color:#fff;line-height:1.2;', '');
+      const rScore = el('div', 'font-size:42px;font-weight:900;text-align:center;color:#fde047;line-height:1.1;', '0점');
+      const rNote = el('div', 'text-align:center;font-size:14px;color:#fde68a;min-height:20px;', '');
+      const rStats = el('div', 'display:grid;grid-template-columns:1fr 1fr;gap:6px 14px;font-size:13.5px;color:#e2e8f0;background:rgba(255,255,255,.07);border-radius:12px;padding:10px 12px;');
+      const rRow = el('div', 'display:flex;gap:8px;');
+      const again = el('button', 'flex:1;border:0;border-radius:12px;padding:12px;font:800 16px sans-serif;background:#4ade80;color:#052e16;cursor:pointer;touch-action:manipulation;', '🔁 다시 하기');
+      const close = el('button', 'flex:0 0 auto;border:0;border-radius:12px;padding:12px 14px;font:800 14px sans-serif;background:rgba(255,255,255,.16);color:#fff;cursor:pointer;touch-action:manipulation;', '닫기');
+      rRow.appendChild(again); { const vb2 = vibBtn(); if (vb2) rRow.appendChild(vb2); } rRow.appendChild(close);
+      result.appendChild(rTitle); result.appendChild(rRank); result.appendChild(rScore); result.appendChild(rNote); result.appendChild(rStats); result.appendChild(rRow);
+      box.appendChild(intro); box.appendChild(game); box.appendChild(result);
+      ['pointerdown', 'click', 'touchstart'].forEach(ev => box.addEventListener(ev, e => e.stopPropagation()));
+      quit.addEventListener('click', () => end(true));
+      stop.addEventListener('click', () => end(true));
+      close.addEventListener('click', () => end(true));
+      start.addEventListener('click', () => startGame());
+      again.addEventListener('click', () => startGame());
+      wrap.appendChild(box);
+      ui = { box: box, intro: intro, game: game, result: result, rec: rec, timeEl: timeEl, comboEl: comboEl, scoreEl: scoreEl, barIn: barIn, cv: cv, cx: cv.getContext('2d'), dpr: dpr,
+        rRank: rRank, rScore: rScore, rNote: rNote, rStats: rStats, hud: { t: '', c: '', s: '' } };
+      return ui;
+    }
+    function begin() {
+      try { ICE.reset(); } catch (e) { }
+      state.avatar.vx = 0; state.avatar.vy = 0; // 얼음에서 미끄러지던 기세를 멈춘다
+      me = { phase: 'ready', since: performance.now() };
+      state.avatar.direction = 'up';
+      buildUi();
+      const v = load();
+      ui.rec.textContent = v.best ? '🏆 내 최고 ' + v.best + '점 · ' + rankOf(v.best).e + ' ' + rankOf(v.best).n : '아직 기록이 없어요. 첫 기록을 세워 보세요!';
+      setView('intro');
+      ui.box.style.display = 'flex';
+    }
+    function startGame() {
+      if (!me) return;
+      ac(); // 소리는 누르는 순간(사용자 동작) 준비해야 휴대폰에서 난다
+      newGame(); render();
+      me.phase = 'count'; me.c = 3;
+      setView('game'); updateHud(true);
+    }
+    function finish() {
+      me.phase = 'result';
+      const v = load(), prevBest = v.best || 0, isNew = g.score > prevBest;
+      if (isNew) v.best = g.score;
+      v.plays = (v.plays || 0) + 1; v.cuts = (v.cuts || 0) + g.cuts;
+      try { localStorage.setItem(KEY, JSON.stringify(v)); } catch (e) { }
+      const acc = g.cuts + g.miss ? Math.round(g.cuts / (g.cuts + g.miss) * 100) : 0;
+      const rk = rankOf(g.score), nx = nextRank(g.score), up = isNew && rk.min > rankOf(prevBest).min;
+      ui.rRank.textContent = rk.e + ' ' + rk.n;
+      ui.rScore.textContent = g.score + '점';
+      ui.rNote.textContent = (isNew ? '🎉 새 기록이에요!' : '🏆 내 최고 기록 ' + v.best + '점') + (up ? '  ·  등급 UP!' : '') + (nx ? '  ·  다음 등급 ' + nx.e + nx.n + '까지 ' + (nx.min - g.score) + '점' : '  ·  최고 등급이에요!');
+      ui.rStats.textContent = '';
+      [['벤 대나무', g.cuts + '개'], ['놓친 대나무', g.miss + '개'], ['최고 콤보', g.bestCombo + '연속'], ['정확하게 벤 횟수', g.perfect + '번'], ['정확도', acc + '%'], ['감점(얼음·헛베기)', (g.ice + g.swing) + '번']]
+        .forEach(r => { ui.rStats.appendChild(el('div', 'color:#cbd5e1;', r[0])); ui.rStats.appendChild(el('div', 'text-align:right;font-weight:800;', r[1])); });
+      setView('result');
+      ui.rRank.style.animation = 'none'; void ui.rRank.offsetWidth; ui.rRank.style.animation = 'bbPop .7s cubic-bezier(.2,1.4,.4,1) both';
+      // 끝 연출: 새 기록이거나 고수 이상이면 폭죽, 소리·진동은 결과에 맞게
+      if (isNew || rk.min >= 250) { try { FISH.fireworks(rk.min >= 400 ? 3.4 : 2.2); } catch (e) { } }
+      beep(isNew ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.12], [1319, 0.12], [1568, 0.34]] : rk.min >= 140 ? [[523, 0.1], [659, 0.1], [784, 0.1], [1047, 0.3]] : [[392, 0.12], [494, 0.2]]);
+      buzz(isNew ? [60, 50, 60, 50, 60, 50, 250] : [120]);
+    }
+    function end(quiet) {
+      if (!me) return;
+      try { HAPTIC.stop(); } catch (e) { }
+      me = null; g = null; objs = []; fx = [];
+      if (ui) ui.box.style.display = 'none';
+      if (!quiet) toast('🎋 다시 하려면 표지판 앞에서 F키를 누르세요.');
+    }
+    function interact() {
+      if (me) { // 창이 열려 있으면 F는 놀이가 받는다(다른 놀이가 시작되지 않게)
+        if (performance.now() - me.since < 500) return true;
+        if (me.phase === 'play') press(1);
+        else if (me.phase === 'ready' || me.phase === 'result') startGame();
+        return true;
+      }
+      if (!nearSign()) return false;
+      begin();
+      return true;
+    }
+    function updateHud(force) {
+      if (!ui || !g) return;
+      const left = Math.max(0, Math.ceil(DURATION - g.t)), m = mult(g.combo);
+      const t = '⏱ ' + left, c = g.combo >= 2 ? '🔥 ' + g.combo + '콤보' + (m > 1 ? ' ×' + m : '') : '', sc = '점수 ' + g.score;
+      if (force || t !== ui.hud.t) { ui.timeEl.textContent = t; ui.hud.t = t; ui.timeEl.style.color = left <= 10 ? '#fca5a5' : '#fde68a'; ui.timeEl.style.animation = left <= 5 ? 'bbBeat 1s infinite' : 'none'; }
+      if (force || c !== ui.hud.c) { ui.comboEl.textContent = c; ui.hud.c = c; }
+      if (force || sc !== ui.hud.s) { ui.scoreEl.textContent = sc; ui.hud.s = sc; }
+      ui.barIn.style.width = Math.max(0, (1 - g.t / DURATION) * 100) + '%';
+    }
+    function update(dt) {
+      if (btnEl) btnEl.style.display = isWinterFloor() ? '' : 'none';
+      if (!me) return;
+      if (!isWinterFloor() || (typeof PORTAL !== 'undefined' && PORTAL.busy())) { end(true); return; }
+      if (me.phase === 'count') {
+        me.c -= dt;
+        const n = Math.ceil(me.c);
+        if (n !== me.lastN && n > 0) { me.lastN = n; beep([[440, 0.09]]); buzz(10); }
+        if (me.c <= 0) { me.phase = 'play'; go = 0.7; beep([[660, 0.1], [988, 0.22]]); buzz(40); }
+      } else if (me.phase === 'play') {
+        g.t += dt;
+        const left = Math.ceil(DURATION - g.t);
+        if (left !== g.lastSec) { g.lastSec = left; if (left <= 5 && left > 0) { beep([[1000, 0.05]]); buzz(8); } }
+        spawnT -= dt; if (spawnT <= 0) { spawn(); spawnT = intervalAt(g.t); }
+        const sp = speedAt(g.t);
+        objs.forEach(o => { o.y += sp * dt; });
+        objs = objs.filter(o => { if (o.cut) return false; if (o.y > BL + WIN + 4) { if (o.type !== 'ice') missed(o); return false; } return true; });
+        updateHud(false);
+        if (g.t >= DURATION) { finish(); return; }
+      }
+      if (me && (me.phase === 'count' || me.phase === 'play')) {
+        go = Math.max(0, go - dt); shake = Math.max(0, shake - dt); redF = Math.max(0, redF - dt);
+        if (banner) { banner.t += dt; if (banner.t >= banner.life) banner = null; }
+        for (let i = 0; i < 3; i++) { flash[i] = Math.max(0, flash[i] - dt); cool[i] = Math.max(0, cool[i] - dt); }
+        fx.forEach(f => { f.t += dt; if (f.k === 'half') { f.vy += 520 * dt; f.x += f.vx * dt; f.y += f.vy * dt; f.rot += f.vr * dt; } else if (f.k === 'dot') { f.vy += 420 * dt; f.x += f.vx * dt; f.y += f.vy * dt; } else if (f.k === 'text') f.y -= 36 * dt; });
+        fx = fx.filter(f => f.t < f.life);
+        render();
+      }
+    }
+    function mount(addBtn) {
+      btnEl = addBtn('🎋', '죽림 수련장 (겨울왕국 우상단 눈밭 표지판 앞에서 F키)', () => {
+        if (me) { end(true); return; }
+        if (!interact()) toast('🎋 겨울왕국 위쪽, 축제 입구 오른쪽 눈밭의 "죽림 수련장" 표지판 앞에서 F를 누르면 시작해요.');
+      });
+      btnEl.style.background = 'rgba(74,222,128,.3)';
+      btnEl.style.display = 'none';
+      const LANE = { ArrowLeft: 0, KeyA: 0, ArrowUp: 1, KeyW: 1, Space: 1, ArrowRight: 2, KeyD: 2 }; // F는 상호작용으로 따로 들어온다
+      window.addEventListener('keydown', e => {
+        if (!me || e.repeat || state.isChatting) return;
+        if (e.code === 'Escape') { end(true); return; }
+        if (e.code in LANE && performance.now() - me.since > 400) {
+          if (me.phase === 'play') press(LANE[e.code]);
+          else if (me.phase === 'result' && e.code === 'Space') startGame();
+          e.preventDefault();
+        }
+      });
+    }
+
+    return {
+      update: update, drawUnder: drawUnder, interact: interact, mount: mount, patchMask: patchMask, busy: () => !!me,
+      _me: () => me && { phase: me.phase }, _sign: SIGN, _grove: GROVE, _near: nearSign, _open: begin, _close: () => end(true),
+      _start: startGame, _press: press, _setDur: d => { DURATION = d; }, _spawn: (lane, type, y) => { objs.push({ id: nextId++, lane: lane, y: y === undefined ? BL - 120 : y, type: type || 'bamboo', snow: false, cut: false }); }, _hold: v => { spawnT = v ? 9999 : 0.3; }, _rank: sc => rankOf(sc), _ranks: RANKS, _objs: () => objs.map(o => ({ lane: o.lane, dy: o.y - BL, type: o.type, cut: o.cut })),
+      _g: () => g && { t: g.t, score: g.score, combo: g.combo, bestCombo: g.bestCombo, cuts: g.cuts, miss: g.miss, perfect: g.perfect, swing: g.swing, ice: g.ice }
+    };
+  })();
+
   /* =====================================================================
      [조각상 스탬프 투어 + 기념사진] 겨울왕국 얼음 조각상 광장(용·눈의 요정·북극곰·얼음 등대)
      - 조각상 앞에서 F키(F버튼·🏅 버튼) → 조각상이 깨어나는 연출 + 짧은 이야기 + 스탬프
@@ -9120,6 +9639,7 @@
     try { CURL.drawUnder(); } catch (e) { } // [컬링] 과녁·스톤
     try { SLED.drawUnder(); } catch (e) { } // [튜브 눈썰매] 깃발·도착선·튜브
     try { SMAN.drawUnder(); } catch (e) { } // [눈사람] 눈사람·굴리는 눈덩이
+    try { BAMBOO.drawUnder(); } catch (e) { } // [죽림 수련장] 대나무 숲·표지판
 
     // 벽면 영역에 있는 캐릭터: 발보다 아래까지 내려온 벽에만 가려진다(OCC)
     ['behind', 'front'].forEach(sort => {
